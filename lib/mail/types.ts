@@ -61,6 +61,7 @@ export interface MailMessage {
   fromAddress: string
   toAddresses: string
   ccAddresses: string
+  bccAddresses?: string
   subject: string
   preview: string
   body: string
@@ -70,11 +71,15 @@ export interface MailMessage {
   isFlagged: boolean
   hasAttachments: boolean
   snoozedUntil: string | null
+  followUpAt?: string | null
   draftShared?: boolean
   draftRevision?: number
   draftOwnerId?: string
   canManageDraftSharing?: boolean
   receivedAt: string
+  threadKey?: string | null
+  threadCount?: number
+  listUnsubscribe?: { url?: string; mailto?: string; oneClick?: boolean } | null
   attachments?: Attachment[]
   labels?: MailLabel[]
   assignment?: { userId: string; name: string; email: string } | null

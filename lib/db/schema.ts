@@ -201,13 +201,18 @@ export const message = pgTable("message", {
   userId: text("userId").notNull(),
   accountId: integer("accountId").notNull(),
   folderType: text("folderType").notNull().default("inbox"),
+  customFolderId: integer("customFolderId").references(() => folder.id, { onDelete: "set null" }),
   messageUid: integer("messageUid"),
   folderPath: text("folderPath"),
+  messageIdHeader: text("messageIdHeader"),
+  inReplyTo: text("inReplyTo"),
+  threadKey: text("threadKey"),
   searchVector: text("searchVector"),
   fromName: text("fromName").notNull(),
   fromAddress: text("fromAddress").notNull(),
   toAddresses: text("toAddresses").notNull().default(""),
   ccAddresses: text("ccAddresses").notNull().default(""),
+  bccAddresses: text("bccAddresses").notNull().default(""),
   subject: text("subject").notNull().default(""),
   preview: text("preview").notNull().default(""),
   body: text("body").notNull().default(""),
@@ -217,6 +222,7 @@ export const message = pgTable("message", {
   isFlagged: boolean("isFlagged").notNull().default(false),
   hasAttachments: boolean("hasAttachments").notNull().default(false),
   snoozedUntil: timestamp("snoozedUntil"),
+  followUpAt: timestamp("followUpAt"),
   draftShared: boolean("draftShared").notNull().default(false),
   draftRevision: integer("draftRevision").notNull().default(1),
   receivedAt: timestamp("receivedAt").notNull().defaultNow(),
@@ -293,4 +299,65 @@ export const attachment = pgTable("attachment", {
   filename: text("filename").notNull(),
   mimeType: text("mimeType").notNull().default("application/octet-stream"),
   size: integer("size").notNull().default(0),
+  contentBase64: text("contentBase64"),
+})
+
+export const pushSubscription = pgTable("push_subscription", {
+  id: serial("id").primaryKey(),
+  teamId: uuid("teamId")
+    .notNull()
+    .references(() => team.id, { onDelete: "cascade" }),
+  userId: text("userId")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  endpoint: text("endpoint").notNull(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  createdAt: timestamp("createdAt").notNull().defaultNow(),
+}, (table) => [uniqueIndex("push_subscription_endpoint_unique").on(table.endpoint)])
+
+export const mailTemplate = pgTable("mail_template", {
+  id: serial("id").primaryKey(),
+  teamId: uuid("teamId")
+    .notNull()
+    .references(() => team.id, { onDelete: "cascade" }),
+  userId: text("userId")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  subject: text("subject").notNull().default(""),
+  bodyHtml: text("bodyHtml").notNull().default(""),
+  createdAt: timestamp("createdAt").notNull().defaultNow(),
+  updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+})
+
+export const inboxRule = pgTable("inbox_rule", {
+  id: serial("id").primaryKey(),
+  teamId: uuid("teamId")
+    .notNull()
+    .references(() => team.id, { onDelete: "cascade" }),
+  userId: text("userId")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  matchField: text("matchField").notNull().default("from"),
+  matchValue: text("matchValue").notNull(),
+  actionType: text("actionType").notNull(),
+  actionLabelId: integer("actionLabelId"),
+  createdAt: timestamp("createdAt").notNull().defaultNow(),
+})
+
+export const aiSettings = pgTable("ai_settings", {
+  id: serial("id").primaryKey(),
+  userId: text("userId")
+    .notNull()
+    .unique()
+    .references(() => user.id, { onDelete: "cascade" }),
+  provider: text("provider").notNull(), // "gemini" | "openai" | "anthropic"
+  model: text("model"),
+  encryptedApiKey: text("encryptedApiKey").notNull(),
+  keyHint: text("keyHint").notNull(),
+  createdAt: timestamp("createdAt").notNull().defaultNow(),
+  updatedAt: timestamp("updatedAt").notNull().defaultNow(),
 })

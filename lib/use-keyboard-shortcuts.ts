@@ -16,6 +16,7 @@ export type ShortcutAction =
   | { type: "toggleRead" }
   | { type: "focusSearch" }
   | { type: "compose" }
+  | { type: "showShortcuts" }
   | { type: "goToFolder"; folder: FolderType }
 
 export function useKeyboardShortcuts(
@@ -86,6 +87,10 @@ export function useKeyboardShortcuts(
           handler({ type: "focusSearch" })
           break
         case "c": handler({ type: "compose" }); break
+        case "?":
+          e.preventDefault()
+          handler({ type: "showShortcuts" })
+          break
       }
     }
 

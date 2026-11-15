@@ -3,6 +3,8 @@
 import type React from "react"
 
 import { useState, useEffect, useRef, useCallback } from "react"
+import Link from "next/link"
+import useSWR from "swr"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -12,18 +14,25 @@ import { sendMessage, saveDraft, cancelQueuedMessage, deliverQueuedMessageForUse
 import type { MailAccount } from "@/lib/mail/types"
 import { getErrorMessage } from "@/lib/app-error"
 import { toast } from "sonner"
-import { Loader2, Send, Paperclip, X } from "lucide-react"
+import { Loader2, Send, Paperclip, X, Clock, FileText, Sparkles } from "lucide-react"
+import { aiAssistCompose, getAiSettings } from "@/app/actions/ai"
+import type { AiAssistTone } from "@/lib/ai/types"
 import { formatBytes } from "@/lib/mail/format"
 import { RichTextEditor, sanitizeRichTextHtml } from "./rich-text-editor"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { TemplatesDialog } from "./templates-dialog"
+import type { MailTemplateItem } from "@/app/actions/templates"
 
 export interface ComposeInitial {
   draftId?: number
   accountId?: number
   to?: string
   cc?: string
+  bcc?: string
   subject?: string
   body?: string
   htmlBody?: string | null
+  attachments?: { id: number; filename: string; mimeType: string; size: number }[]
   fromAddress?: string
   draftRevision?: number
   draftShared?: boolean
@@ -33,6 +42,24 @@ export interface ComposeInitial {
 interface AttachmentFile {
   file: File
   id: string
+}
+
+interface SavedAttachment {
+  id: number
+  filename: string
+  mimeType: string
+  size: number
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer()
+  let binary = ""
+  const bytes = new Uint8Array(buffer)
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
 }
 
 function escapeHtml(value: string) {
@@ -99,6 +126,33 @@ export function ComposeDialog({
   const [draftConflict, setDraftConflict] = useState(false)
   const discardConflictRef = useRef(false)
   const [attachments, setAttachments] = useState<AttachmentFile[]>([])
+  const [savedAttachments, setSavedAttachments] = useState<SavedAttachment[]>([])
+  const [templatesOpen, setTemplatesOpen] = useState(false)
+  const [customScheduleOpen, setCustomScheduleOpen] = useState(false)
+  const [customScheduleAt, setCustomScheduleAt] = useState("")
+  const { data: aiSettings } = useSWR("ai-settings", () => getAiSettings())
+  const [aiBusy, setAiBusy] = useState(false)
+
+  async function handleAiAssist(tone: AiAssistTone) {
+    setAiBusy(true)
+    try {
+      const res = await aiAssistCompose({ text: body, tone, subject })
+      if (!res.ok) {
+        toast.error(res.error)
+        return
+      }
+      const escaped = res.text
+        .split(/\n{2,}/)
+        .map((p) => `<p>${escapeHtml(p)}</p>`)
+        .join("")
+      setBodyHtml(sanitizeRichTextHtml(escaped))
+      setBody(res.text)
+      setDraftDirty(true)
+      toast.success(`Updated using your ${res.providerLabel} key`)
+    } finally {
+      setAiBusy(false)
+    }
+  }
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const selectedAccount = accounts.find((a) => a.id === accountId)
@@ -111,16 +165,40 @@ export function ComposeDialog({
 
   const persistDraft = useCallback(async () => {
     if (!accountId) return false
-    if (bcc.trim() || attachments.length || /src=["']data:image\//i.test(bodyHtml)) {
-      throw new Error("Save drafts after removing Bcc recipients, attachments, and inserted images. Those items are not stored in drafts yet.")
-    }
-    const result = await saveDraft({ draftId, expectedRevision: draftRevision, shareWithTeam, accountId, to, cc, subject, body, htmlBody: bodyHtml })
+    const newAttachments = await Promise.all(
+      attachments.map(async ({ file }) => ({
+        filename: file.name,
+        mimeType: file.type || "application/octet-stream",
+        size: file.size,
+        contentBase64: await fileToBase64(file),
+      })),
+    )
+    const result = await saveDraft({
+      draftId,
+      expectedRevision: draftRevision,
+      shareWithTeam,
+      accountId,
+      to,
+      cc,
+      bcc,
+      subject,
+      body,
+      htmlBody: bodyHtml,
+      keepAttachmentIds: savedAttachments.map((a) => a.id),
+      newAttachments,
+    })
     setDraftId(result.draftId)
     setDraftRevision(result.draftRevision)
+    if (result.htmlBody !== null && result.htmlBody !== undefined && result.htmlBody !== bodyHtml) {
+      setBodyHtml(result.htmlBody)
+      setBody(htmlToText(result.htmlBody))
+    }
+    if (result.attachments) setSavedAttachments(result.attachments)
+    if (attachments.length) setAttachments([])
     setDraftDirty(false)
     onSent()
     return true
-  }, [accountId, bcc, attachments.length, bodyHtml, draftId, draftRevision, shareWithTeam, to, cc, subject, body, onSent])
+  }, [accountId, bcc, attachments, savedAttachments, bodyHtml, draftId, draftRevision, shareWithTeam, to, cc, subject, body, onSent])
 
   useEffect(() => {
     if (open) {
@@ -132,8 +210,8 @@ export function ComposeDialog({
       setDraftConflict(false)
       setTo(initial?.to ?? "")
       setCc(initial?.cc ?? "")
-      setBcc("")
-      setShowBcc(false)
+      setBcc(initial?.bcc ?? "")
+      setShowBcc(Boolean(initial?.bcc))
       setSubject(initial?.subject ?? "")
       const nextAccountId = initial?.accountId ?? accounts[0]?.id
       const nextAccount = accounts.find((account) => account.id === nextAccountId)
@@ -149,12 +227,15 @@ export function ComposeDialog({
       setBodyHtml(nextHtml)
       setBody(htmlToText(nextHtml))
       setAttachments([])
+      const inlineIds = new Set(
+        [...nextHtml.matchAll(/\/api\/attachments\/(\d+)\?inline=1/g)].map((m) => Number(m[1])),
+      )
+      setSavedAttachments((initial?.attachments ?? []).filter((a) => !inlineIds.has(a.id)))
     }
   }, [open, initial, accounts])
 
   useEffect(() => {
     if (!open || !draftDirty || !accountId || sending || savingDraft || draftConflict) return
-    if (bcc.trim() || attachments.length || /src=["']data:image\//i.test(bodyHtml)) return
 
     const timer = setTimeout(async () => {
       setSavingDraft(true)
@@ -201,15 +282,23 @@ export function ComposeDialog({
 
   function handleFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files || [])
+    if (!files.length) return
     setAttachments((prev) => [
       ...prev,
       ...files.map((file) => ({ file, id: crypto.randomUUID() })),
     ])
+    setDraftDirty(true)
     e.target.value = ""
   }
 
   function removeAttachment(id: string) {
     setAttachments((prev) => prev.filter((a) => a.id !== id))
+    setDraftDirty(true)
+  }
+
+  function removeSavedAttachment(id: number) {
+    setSavedAttachments((prev) => prev.filter((a) => a.id !== id))
+    setDraftDirty(true)
   }
 
   async function handleDialogOpenChange(nextOpen: boolean) {
@@ -218,7 +307,7 @@ export function ComposeDialog({
       onOpenChange(false)
       return
     }
-    const hasContent = to.trim() || cc.trim() || bcc.trim() || subject.trim() || body.trim() || attachments.length
+    const hasContent = to.trim() || cc.trim() || bcc.trim() || subject.trim() || body.trim() || attachments.length || savedAttachments.length
     if (!nextOpen && !sending && !savingDraft && accountId && hasContent) {
       setSavingDraft(true)
       try {
@@ -233,8 +322,23 @@ export function ComposeDialog({
     onOpenChange(nextOpen)
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
+  function insertTemplate(tpl: MailTemplateItem) {
+    const firstRecipient = to.split(",")[0]?.trim() ?? ""
+    const firstName = firstRecipient.includes("<")
+      ? firstRecipient.split("<")[0].trim().split(/\s+/)[0] || "there"
+      : firstRecipient.split("@")[0]?.split(/[._-]/)[0] || "there"
+    const email = firstRecipient.match(/<([^>]+)>/)?.[1] ?? firstRecipient
+    const renderVars = (str: string) =>
+      str.replace(/\{\{\s*first_name\s*\}\}/gi, firstName).replace(/\{\{\s*email\s*\}\}/gi, email)
+
+    const nextHtml = sanitizeRichTextHtml(`${renderVars(tpl.bodyHtml)}<br>${bodyHtml}`)
+    if (!subject.trim() && tpl.subject) setSubject(renderVars(tpl.subject))
+    setBodyHtml(nextHtml)
+    setBody(htmlToText(nextHtml))
+    setDraftDirty(true)
+  }
+
+  async function submitWithSchedule(scheduledAt?: Date) {
     if (!accountId || !selectedAccount) {
       toast.error("Add an account first")
       return
@@ -250,14 +354,28 @@ export function ComposeDialog({
       formData.set("subject", subject)
       formData.set("body", body)
       formData.set("htmlBody", bodyHtml)
+      if (scheduledAt) formData.set("scheduledAt", scheduledAt.toISOString())
       if (draftId) {
         formData.set("draftId", String(draftId))
         if (draftRevision !== undefined) formData.set("draftRevision", String(draftRevision))
       }
+      savedAttachments.forEach((att) => formData.append("keepAttachmentIds", String(att.id)))
       attachments.forEach(({ file }) => formData.append("attachments", file, file.name))
       const result = await sendMessage(formData)
       onOpenChange(false)
       onSent()
+      if (result.scheduledAt) {
+        toast.success(`Scheduled to send ${new Date(result.scheduledAt).toLocaleString()}`, {
+          action: {
+            label: "Cancel",
+            onClick: async () => {
+              const cancellation = await cancelQueuedMessage(result.queuedId)
+              toast.success(cancellation.cancelled ? "Scheduled send cancelled" : "Already sent")
+            },
+          },
+        })
+        return
+      }
       const toastId = toast("Message will send in 5 seconds", {
         duration: 5_500,
         action: {
@@ -287,6 +405,11 @@ export function ComposeDialog({
     } finally {
       setSending(false)
     }
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    await submitWithSchedule()
   }
 
   async function handleSaveDraft() {
@@ -349,8 +472,14 @@ export function ComposeDialog({
               From
             </Label>
             <Select value={accountId ? String(accountId) : ""} onValueChange={handleAccountChange} disabled={Boolean(initial?.draftId && initial.canManageDraftSharing === false)}>
-              <SelectTrigger id="from">
-                <SelectValue placeholder="Select account" />
+              <SelectTrigger id="from" className="w-full justify-between">
+                <SelectValue placeholder="Select account">
+                  {selectedAccount
+                    ? `${selectedAccount.displayName} (${selectedAccount.emailAddress})`
+                    : accountId
+                    ? `Shared draft · ${initial?.fromAddress ?? "original account"}`
+                    : "Select account"}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {accounts.map((a) => (
@@ -378,10 +507,16 @@ export function ComposeDialog({
             <span>{initial?.draftId && initial.canManageDraftSharing === false ? "Shared with your team" : "Share this draft with my team"}</span>
           </label>
           <div className="flex items-center gap-2">
-            <Label htmlFor="signature" className="w-12 shrink-0 text-xs text-muted-foreground">Signature</Label>
+            <Label htmlFor="signature" className="w-16 shrink-0 text-xs text-muted-foreground">Signature</Label>
             <Select value={signatureId === null ? "none" : String(signatureId)} onValueChange={handleSignatureChange}>
-              <SelectTrigger id="signature" className="h-8 max-w-xs">
-                <SelectValue placeholder="No signature" />
+              <SelectTrigger id="signature" className="h-8 w-full max-w-sm justify-between">
+                <SelectValue placeholder="No signature">
+                  {(() => {
+                    const sig = selectedAccount?.signatures.find((s) => s.id === signatureId)
+                    if (!sig) return "No signature"
+                    return `${sig.name}${sig.id === selectedAccount?.defaultSignatureId ? " (default)" : ""}`
+                  })()}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">No signature</SelectItem>
@@ -463,8 +598,24 @@ export function ComposeDialog({
           />
 
           {/* Attachments */}
-          {attachments.length > 0 && (
+          {(savedAttachments.length > 0 || attachments.length > 0) && (
             <div className="flex flex-wrap gap-2">
+              {savedAttachments.map((att) => (
+                <div
+                  key={`saved-${att.id}`}
+                  className="flex items-center gap-2 rounded-md border border-border bg-card px-2 py-1"
+                >
+                  <span className="max-w-24 truncate text-xs">{att.filename}</span>
+                  <span className="text-xs text-muted-foreground">{formatBytes(att.size)}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeSavedAttachment(att.id)}
+                    className="text-muted-foreground hover:text-destructive"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
               {attachments.map((att) => (
                 <div
                   key={att.id}
@@ -489,6 +640,47 @@ export function ComposeDialog({
               <Button type="button" variant="ghost" size="icon" aria-label="Attach file" title="Attachments" onClick={handleAttach}>
                 <Paperclip className="h-4 w-4" />
               </Button>
+              <Button type="button" variant="ghost" size="icon" aria-label="Insert template" title="Templates" onClick={() => setTemplatesOpen(true)}>
+                <FileText className="h-4 w-4" />
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 gap-1 px-2 text-xs"
+                      disabled={aiBusy || sending}
+                      title="AI Compose Assist (BYOK)"
+                    />
+                  }
+                >
+                  {aiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
+                  <span className="hidden sm:inline">AI Assist</span>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <DropdownMenuItem onClick={() => void handleAiAssist("improve")}>
+                    Improve tone
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void handleAiAssist("shorten")}>
+                    Shorten
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void handleAiAssist("draft_reply")}>
+                    Draft reply
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  {aiSettings?.configured && aiSettings.providerLabel ? (
+                    <DropdownMenuItem disabled className="text-[11px] text-muted-foreground">
+                      Using your {aiSettings.providerLabel} key
+                    </DropdownMenuItem>
+                  ) : (
+                    <DropdownMenuItem render={<Link href="/settings?tab=ai" />}>
+                      Configure BYOK key →
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -497,17 +689,83 @@ export function ComposeDialog({
                 onChange={handleFilesSelected}
               />
             </div>
-            <Button type="button" variant="outline" disabled={sending || savingDraft} onClick={handleSaveDraft}>
-              {savingDraft ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Save draft
-            </Button>
-            <Button type="submit" disabled={sending || savingDraft || draftConflict || !selectedAccount}>
-              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              Send
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" disabled={sending || savingDraft} onClick={handleSaveDraft}>
+                {savingDraft ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                Save draft
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button type="button" variant="outline" size="icon" aria-label="Schedule send" title="Send later" disabled={sending || savingDraft || draftConflict || !selectedAccount || !to.trim()} />
+                  }
+                >
+                  <Clock className="h-4 w-4" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
+                    onClick={() => {
+                      const d = new Date()
+                      d.setDate(d.getDate() + 1)
+                      d.setHours(9, 0, 0, 0)
+                      void submitWithSchedule(d)
+                    }}
+                  >
+                    Tomorrow · 9:00 AM
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      const d = new Date()
+                      const daysUntilMon = ((8 - d.getDay()) % 7) || 7
+                      d.setDate(d.getDate() + daysUntilMon)
+                      d.setHours(9, 0, 0, 0)
+                      void submitWithSchedule(d)
+                    }}
+                  >
+                    Monday · 9:00 AM
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => setCustomScheduleOpen((v) => !v)}>
+                    Pick date &amp; time…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button type="submit" disabled={sending || savingDraft || draftConflict || !selectedAccount}>
+                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                Send
+              </Button>
+            </div>
           </DialogFooter>
+          {customScheduleOpen && (
+            <div className="flex flex-wrap items-center justify-end gap-2 rounded-md border border-border bg-muted/30 p-2 text-xs">
+              <Input
+                type="datetime-local"
+                value={customScheduleAt}
+                onChange={(e) => setCustomScheduleAt(e.target.value)}
+                className="h-8 w-52 text-xs"
+              />
+              <Button
+                type="button"
+                size="sm"
+                className="h-8 text-xs"
+                disabled={!customScheduleAt}
+                onClick={() => {
+                  const target = new Date(customScheduleAt)
+                  if (!Number.isFinite(target.getTime()) || target.getTime() <= Date.now()) {
+                    toast.error("Choose a future date and time")
+                    return
+                  }
+                  setCustomScheduleOpen(false)
+                  void submitWithSchedule(target)
+                }}
+              >
+                Schedule
+              </Button>
+            </div>
+          )}
         </form>
       </DialogContent>
+      <TemplatesDialog open={templatesOpen} onOpenChange={setTemplatesOpen} onInsert={insertTemplate} />
     </Dialog>
   )
 }

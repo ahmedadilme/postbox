@@ -2,7 +2,7 @@
 
 import type React from "react"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -11,9 +11,10 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { addAccount, syncAccount, testAccountConnection, type AddAccountInput } from "@/app/actions/accounts"
+import { detectProviderPreset, type MailProviderPreset } from "@/lib/mail/provider-presets"
 import { getErrorMessage } from "@/lib/app-error"
 import { toast } from "sonner"
-import { Loader2, CheckCircle2, XCircle, ServerCog, ExternalLink } from "lucide-react"
+import { Loader2, CheckCircle2, XCircle, ServerCog, ExternalLink, Sparkles } from "lucide-react"
 
 const empty: AddAccountInput = {
   displayName: "",
@@ -44,9 +45,48 @@ export function AddAccountDialog({
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const [detectedPreset, setDetectedPreset] = useState<MailProviderPreset | null>(null)
+  const [oauthProviders, setOauthProviders] = useState<{ google: boolean; microsoft: boolean }>({ google: false, microsoft: false })
+
+  useEffect(() => {
+    if (!open) return
+    fetch("/api/oauth/providers")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) setOauthProviders({ google: Boolean(data.google), microsoft: Boolean(data.microsoft) })
+      })
+      .catch(() => {})
+  }, [open])
 
   function update<K extends keyof AddAccountInput>(key: K, value: AddAccountInput[K]) {
     setForm((f) => ({ ...f, [key]: value }))
+    setTestResult(null)
+  }
+
+  function handleEmailChange(email: string) {
+    const preset = detectProviderPreset(email)
+    setDetectedPreset(preset)
+    setForm((prev) => {
+      const prevEmail = prev.emailAddress
+      const next: AddAccountInput = { ...prev, emailAddress: email }
+      if (!prev.incomingUsername || prev.incomingUsername === prevEmail) {
+        next.incomingUsername = email
+      }
+      if (!prev.smtpUsername || prev.smtpUsername === prevEmail) {
+        next.smtpUsername = email
+      }
+      if (preset && (!prev.incomingHost || detectedPreset?.incomingHost === prev.incomingHost)) {
+        next.incomingHost = preset.incomingHost
+        next.incomingPort = preset.incomingPort
+        next.incomingSecure = preset.incomingSecure
+      }
+      if (preset && (!prev.smtpHost || detectedPreset?.smtpHost === prev.smtpHost)) {
+        next.smtpHost = preset.smtpHost
+        next.smtpPort = preset.smtpPort
+        next.smtpSecure = preset.smtpSecure
+      }
+      return next
+    })
     setTestResult(null)
   }
 
@@ -112,6 +152,25 @@ export function AddAccountDialog({
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+          {(oauthProviders.google || oauthProviders.microsoft) && (
+            <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
+              <p className="text-xs font-medium text-foreground">Quick connect (Personal / Test Mode OAuth)</p>
+              <div className="flex flex-wrap gap-2">
+                {oauthProviders.google && (
+                  <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => { window.location.href = "/api/oauth/google" }}>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Connect Google
+                  </Button>
+                )}
+                {oauthProviders.microsoft && (
+                  <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => { window.location.href = "/api/oauth/microsoft" }}>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Connect Microsoft
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-2">
               <Label htmlFor="displayName">Display name</Label>
@@ -129,12 +188,22 @@ export function AddAccountDialog({
                 id="emailAddress"
                 type="email"
                 value={form.emailAddress}
-                onChange={(e) => update("emailAddress", e.target.value)}
+                onChange={(e) => handleEmailChange(e.target.value)}
                 placeholder="jane@example.com"
                 required
               />
             </div>
           </div>
+
+          {detectedPreset && (
+            <div className="flex items-start gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-foreground">
+              <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+              <div className="space-y-0.5">
+                <p className="font-medium">Auto-detected {detectedPreset.provider} server settings</p>
+                {detectedPreset.hint && <p className="text-muted-foreground">{detectedPreset.hint}</p>}
+              </div>
+            </div>
+          )}
 
           <Separator />
 
@@ -150,8 +219,10 @@ export function AddAccountDialog({
                   value={form.incomingProtocol}
                   onValueChange={(v) => update("incomingProtocol", v as "imap" | "pop3")}
                 >
-                  <SelectTrigger id="incomingProtocol">
-                    <SelectValue />
+                  <SelectTrigger id="incomingProtocol" className="w-full justify-between">
+                    <SelectValue>
+                      {form.incomingProtocol === "imap" ? "IMAP" : "POP3"}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="imap">IMAP</SelectItem>

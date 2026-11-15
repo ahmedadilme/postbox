@@ -1,9 +1,11 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import useSWR from "swr"
 import { getMemberRoleInfo, getMembers, getTeamAuditLog, updateTeam, inviteMember, removeMember } from "@/app/actions/team"
 import { getAccounts } from "@/app/actions/accounts"
+import { getAiSettings, saveAiSettings, deleteAiSettings } from "@/app/actions/ai"
+import { AI_DEFAULT_MODELS, AI_PROVIDER_LABELS, type AiProvider } from "@/lib/ai/types"
 import { getMyPlanUpgradeRequest } from "@/app/actions/upgrade-requests"
 import { getPlan } from "@/lib/billing/plans"
 import { PLANS } from "@/lib/billing/plans"
@@ -14,14 +16,22 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card } from "@/components/ui/card"
 import { toast } from "sonner"
-import { ArrowLeft, Loader2, Mail, Settings, Users, CreditCard, ScrollText } from "lucide-react"
+import { ArrowLeft, Loader2, Mail, Settings, Users, CreditCard, ScrollText, Sparkles, ShieldCheck, Trash2 } from "lucide-react"
 import Link from "next/link"
 import { cn } from "@/lib/utils"
 
-type Tab = "general" | "members" | "billing" | "accounts" | "audit"
+type Tab = "general" | "members" | "billing" | "accounts" | "ai" | "audit"
 
 export function SettingsPage() {
   const [tab, setTab] = useState<Tab>("general")
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const t = params.get("tab")
+    if (t === "ai" || t === "general" || t === "members" || t === "billing" || t === "accounts" || t === "audit") {
+      setTab(t)
+    }
+  }, [])
   const { data: roleInfo } = useSWR("role-info", () => getMemberRoleInfo())
   const { data: members = [], mutate: mutateMembers } = useSWR("members", () => getMembers())
   const { data: accounts = [] } = useSWR("accounts", () => getAccounts())
@@ -36,6 +46,7 @@ export function SettingsPage() {
     { id: "members", label: "Members", icon: <Users className="h-4 w-4" /> },
     { id: "billing", label: "Billing", icon: <CreditCard className="h-4 w-4" /> },
     { id: "accounts", label: "Email Accounts", icon: <Mail className="h-4 w-4" /> },
+    { id: "ai", label: "AI (BYOK)", icon: <Sparkles className="h-4 w-4" /> },
     ...(roleInfo?.role === "admin" ? [{ id: "audit" as const, label: "Audit log", icon: <ScrollText className="h-4 w-4" /> }] : []),
   ]
 
@@ -78,6 +89,7 @@ export function SettingsPage() {
           )}
           {tab === "billing" && <BillingTab role={role} team={team} plan={plan} />}
           {tab === "accounts" && <AccountsTab accounts={accounts} />}
+          {tab === "ai" && <AiByokTab />}
           {tab === "audit" && role === "admin" && <AuditTab logs={auditLogs} loading={auditLogsLoading} />}
         </div>
       </div>
@@ -376,6 +388,126 @@ function AccountsTab({ accounts }: { accounts: { id: number; emailAddress: strin
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+function AiByokTab() {
+  const { data: settings, mutate } = useSWR("ai-settings", () => getAiSettings())
+  const [provider, setProvider] = useState<AiProvider>("gemini")
+  const [model, setModel] = useState("")
+  const [apiKey, setApiKey] = useState("")
+  const [saving, setSaving] = useState(false)
+  const [removing, setRemoving] = useState(false)
+
+  useEffect(() => {
+    if (settings?.provider) setProvider(settings.provider)
+    if (settings?.model) setModel(settings.model)
+  }, [settings?.provider, settings?.model])
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault()
+    setSaving(true)
+    try {
+      await saveAiSettings({ provider, model, apiKey: apiKey || undefined })
+      setApiKey("")
+      await mutate()
+      toast.success(`Saved ${AI_PROVIDER_LABELS[provider]} BYOK key`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save AI settings")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleDelete() {
+    setRemoving(true)
+    try {
+      await deleteAiSettings()
+      setApiKey("")
+      setModel("")
+      await mutate()
+      toast.success("AI key removed")
+    } catch {
+      toast.error("Failed to remove AI key")
+    } finally {
+      setRemoving(false)
+    }
+  }
+
+  return (
+    <div className="max-w-xl space-y-6">
+      <div>
+        <h2 className="text-base font-semibold text-foreground">AI Assistant (Bring Your Own Key)</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Connect your own Gemini, OpenAI, or Anthropic API key to enable thread summaries, quick replies, and compose assist.
+        </p>
+      </div>
+
+      <Card className="p-5">
+        <form onSubmit={handleSave} className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="ai-provider">Provider</Label>
+            <select
+              id="ai-provider"
+              value={provider}
+              onChange={(e) => setProvider(e.target.value as AiProvider)}
+              className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <option value="gemini">Google Gemini</option>
+              <option value="openai">OpenAI</option>
+              <option value="anthropic">Anthropic</option>
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="ai-key">
+              API Key {settings?.configured && settings.keyHint ? `(saved: ${settings.keyHint})` : ""}
+            </Label>
+            <Input
+              id="ai-key"
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder={settings?.configured ? "Enter a new key to replace the saved key" : "Paste your provider API key"}
+              autoComplete="off"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="ai-model">Model (optional)</Label>
+            <Input
+              id="ai-model"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              placeholder={`Default: ${AI_DEFAULT_MODELS[provider]}`}
+            />
+          </div>
+
+          <div className="flex items-center gap-2 pt-1">
+            <Button type="submit" disabled={saving}>
+              {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {settings?.configured ? "Update AI settings" : "Save AI key"}
+            </Button>
+            {settings?.configured && (
+              <Button type="button" variant="outline" onClick={handleDelete} disabled={removing}>
+                {removing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
+                Remove key
+              </Button>
+            )}
+          </div>
+        </form>
+      </Card>
+
+      <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 p-3.5 text-xs text-muted-foreground">
+        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+        <div className="space-y-1">
+          <p className="font-medium text-foreground">Local-only &amp; encrypted at rest</p>
+          <p>
+            Your key is encrypted with AES-256-GCM on your server, is never logged or sent back to the browser, and never leaves your server except in direct API requests to your chosen provider. You pay your provider directly; Postbox charges $0.
+          </p>
+        </div>
+      </div>
     </div>
   )
 }

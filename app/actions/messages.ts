@@ -2,8 +2,8 @@
 
 import { randomUUID } from "node:crypto"
 import { db } from "@/lib/db"
-import { message, attachment, mailAccount, outgoingQueue, label, messageLabel, messageAssignment, user as userTable } from "@/lib/db/schema"
-import { and, eq, desc, sql, inArray, or, ilike, isNotNull, lte, lt, gte, ne } from "drizzle-orm"
+import { message, attachment, mailAccount, outgoingQueue, label, messageLabel, messageAssignment, folder, user as userTable } from "@/lib/db/schema"
+import { and, eq, desc, asc, sql, inArray, or, ilike, isNotNull, lte, lt, gte, ne } from "drizzle-orm"
 import { revalidatePath } from "next/cache"
 import { updateImapMessages } from "@/lib/mail/provider"
 import type { ImapCredentials, ImapMessageOperation, ImapMessageOperationResult } from "@/lib/mail/provider"
@@ -116,6 +116,16 @@ function idsSafeToUpdate(rows: MutationRow[], outcomes: MutationOutcome[]) {
     .map((row) => row.id)
 }
 
+function normalizeThreadSubject(subject: string): string {
+  return subject.replace(/^(?:\s*(?:re|fwd?|aw|sv|vs):\s*)+/i, "").trim().toLowerCase()
+}
+
+function deriveThreadKey(row: { accountId: number; threadKey?: string | null; subject: string; id: number }): string {
+  if (row.threadKey) return row.threadKey
+  const norm = normalizeThreadSubject(row.subject)
+  return norm ? `subj:${row.accountId}:${norm}` : `msg:${row.id}`
+}
+
 function toMail(r: typeof message.$inferSelect): MailMessage {
   return {
     id: r.id,
@@ -125,6 +135,7 @@ function toMail(r: typeof message.$inferSelect): MailMessage {
     fromAddress: r.fromAddress,
     toAddresses: r.toAddresses,
     ccAddresses: r.ccAddresses,
+    bccAddresses: r.bccAddresses,
     subject: r.subject,
     preview: r.preview,
     body: r.body,
@@ -134,16 +145,19 @@ function toMail(r: typeof message.$inferSelect): MailMessage {
     isFlagged: r.isFlagged,
     hasAttachments: r.hasAttachments,
     snoozedUntil: r.snoozedUntil?.toISOString() ?? null,
+    followUpAt: r.followUpAt?.toISOString() ?? null,
     draftShared: r.draftShared,
     draftRevision: r.draftRevision,
     draftOwnerId: r.userId,
     receivedAt: r.receivedAt.toISOString(),
+    threadKey: deriveThreadKey(r),
   }
 }
 
 export async function listMessages(opts: {
   accountId: number | "all"
   folderType: FolderType
+  customFolderId?: number | null
   smartFolder?: string
   search?: string
   cursor?: { receivedAt: string; id: number } | null
@@ -160,6 +174,12 @@ export async function listMessages(opts: {
     .update(message)
     .set({ snoozedUntil: null, folderType: "inbox" })
     .where(and(eq(message.teamId, team.id), lte(message.snoozedUntil, new Date())))
+
+  // Auto-surface any overdue follow-up reminders
+  await db
+    .update(message)
+    .set({ followUpAt: null, folderType: "inbox", isRead: false })
+    .where(and(eq(message.teamId, team.id), lte(message.followUpAt, new Date())))
 
   if (opts.smartFolder) {
     // Snoozed messages have their own folder type while the timer is active;
@@ -184,6 +204,11 @@ export async function listMessages(opts: {
           .where(and(eq(messageAssignment.teamId, team.id), eq(messageAssignment.assignedTo, user.id)))))
         break
     }
+  } else if (opts.customFolderId) {
+    const [ownedFolder] = await db.select({ id: folder.id }).from(folder)
+      .where(and(eq(folder.id, opts.customFolderId), eq(folder.teamId, team.id))).limit(1)
+    if (!ownedFolder) return { messages: [], nextCursor: null }
+    conds.push(eq(message.customFolderId, ownedFolder.id))
   } else {
     conds.push(eq(message.folderType, opts.folderType))
   }
@@ -250,7 +275,9 @@ export async function listMessages(opts: {
     // Quoted values stay together; each unquoted word is an additional filter.
     for (const term of textTerms) {
       const likeTerm = "%" + term + "%"
+      const ftsExpr = sql`to_tsvector('simple', coalesce(${message.subject}, '') || ' ' || coalesce(${message.fromName}, '') || ' ' || coalesce(${message.fromAddress}, '') || ' ' || coalesce(${message.toAddresses}, '') || ' ' || left(coalesce(${message.body}, ''), 200000))`
       conds.push(or(
+        sql`${ftsExpr} @@ plainto_tsquery('simple', ${term})`,
         ilike(message.subject, likeTerm),
         ilike(message.fromName, likeTerm),
         ilike(message.fromAddress, likeTerm),
@@ -281,6 +308,7 @@ export async function listMessages(opts: {
       draftShared: message.draftShared,
       draftRevision: message.draftRevision,
       userId: message.userId,
+      threadKey: message.threadKey,
       receivedAt: message.receivedAt,
     })
     .from(message)
@@ -313,36 +341,116 @@ export async function listMessages(opts: {
       .where(and(eq(messageAssignment.teamId, team.id), inArray(messageAssignment.messageId, pageRows.map((row) => row.id))))
     : []
   const assignmentsByMessage = new Map(assignmentRows.map((item) => [item.messageId, { userId: item.userId, name: item.name, email: item.email }]))
+  const threadCounts = new Map<string, number>()
+  for (const row of pageRows) {
+    const tKey = deriveThreadKey(row)
+    threadCounts.set(tKey, (threadCounts.get(tKey) ?? 0) + 1)
+  }
   return {
-    messages: pageRows.map((row) => ({
-      id: row.id,
-      accountId: row.accountId,
-      folderType: row.folderType as FolderType,
-      fromName: row.fromName,
-      fromAddress: row.fromAddress,
-      toAddresses: row.toAddresses,
-      ccAddresses: row.ccAddresses,
-      subject: row.subject,
-      preview: row.preview,
-      body: "",
-      htmlBody: null,
-      isRead: row.isRead,
-      isStarred: row.isStarred,
-      isFlagged: row.isFlagged,
-      hasAttachments: row.hasAttachments,
-      snoozedUntil: row.snoozedUntil?.toISOString() ?? null,
-      draftShared: row.draftShared,
-      draftRevision: row.draftRevision,
-      draftOwnerId: row.userId,
-      canManageDraftSharing: row.userId === user.id,
-      receivedAt: row.receivedAt.toISOString(),
-      labels: labelsByMessage.get(row.id) ?? [],
-      assignment: assignmentsByMessage.get(row.id) ?? null,
-    })),
+    messages: pageRows.map((row) => {
+      const tKey = deriveThreadKey(row)
+      return {
+        id: row.id,
+        accountId: row.accountId,
+        folderType: row.folderType as FolderType,
+        fromName: row.fromName,
+        fromAddress: row.fromAddress,
+        toAddresses: row.toAddresses,
+        ccAddresses: row.ccAddresses,
+        subject: row.subject,
+        preview: row.preview,
+        body: "",
+        htmlBody: null,
+        isRead: row.isRead,
+        isStarred: row.isStarred,
+        isFlagged: row.isFlagged,
+        hasAttachments: row.hasAttachments,
+        snoozedUntil: row.snoozedUntil?.toISOString() ?? null,
+        draftShared: row.draftShared,
+        draftRevision: row.draftRevision,
+        draftOwnerId: row.userId,
+        canManageDraftSharing: row.userId === user.id,
+        receivedAt: row.receivedAt.toISOString(),
+        threadKey: tKey,
+        threadCount: threadCounts.get(tKey) ?? 1,
+        labels: labelsByMessage.get(row.id) ?? [],
+        assignment: assignmentsByMessage.get(row.id) ?? null,
+      }
+    }),
     nextCursor: hasNextPage && lastRow
       ? { receivedAt: lastRow.receivedAt.toISOString(), id: lastRow.id }
       : null,
   }
+}
+
+export async function getThreadMessages(messageId: number): Promise<MailMessage[]> {
+  const { user, team } = await getUserAndTeam()
+  const [anchor] = await db
+    .select()
+    .from(message)
+    .where(and(eq(message.teamId, team.id), eq(message.id, messageId)))
+    .limit(1)
+  if (!anchor) return []
+  if (anchor.folderType === "drafts" && anchor.userId !== user.id && !anchor.draftShared) return []
+
+  const normSubject = normalizeThreadSubject(anchor.subject)
+  let candidates: (typeof message.$inferSelect)[] = [anchor]
+
+  if (anchor.threadKey) {
+    candidates = await db
+      .select()
+      .from(message)
+      .where(and(
+        eq(message.teamId, team.id),
+        eq(message.accountId, anchor.accountId),
+        eq(message.threadKey, anchor.threadKey),
+        or(ne(message.folderType, "drafts"), eq(message.userId, user.id), eq(message.draftShared, true)),
+      ))
+      .orderBy(asc(message.receivedAt), asc(message.id))
+      .limit(50)
+  } else if (normSubject) {
+    const rows = await db
+      .select()
+      .from(message)
+      .where(and(
+        eq(message.teamId, team.id),
+        eq(message.accountId, anchor.accountId),
+        ilike(message.subject, `%${normSubject}%`),
+        or(ne(message.folderType, "drafts"), eq(message.userId, user.id), eq(message.draftShared, true)),
+      ))
+      .orderBy(asc(message.receivedAt), asc(message.id))
+      .limit(50)
+    const filtered = rows.filter((r) => normalizeThreadSubject(r.subject) === normSubject)
+    if (filtered.length > 0) candidates = filtered
+  }
+
+  const candidateIds = candidates.map((c) => c.id)
+  const attRows = candidateIds.length
+    ? await db.select().from(attachment).where(and(eq(attachment.teamId, team.id), inArray(attachment.messageId, candidateIds)))
+    : []
+  const attsByMsg = new Map<number, { id: number; filename: string; mimeType: string; size: number }[]>()
+  for (const a of attRows) {
+    const list = attsByMsg.get(a.messageId) ?? []
+    list.push({ id: a.id, filename: a.filename, mimeType: a.mimeType, size: a.size })
+    attsByMsg.set(a.messageId, list)
+  }
+
+  return Promise.all(
+    candidates.map(async (row) => {
+      const mail = toMail(row)
+      if (looksLikeRawEmail(mail.body)) {
+        const content = await parseMessageContent(mail.body)
+        mail.body = content.text
+        mail.htmlBody = content.html
+        mail.listUnsubscribe = content.listUnsubscribe ?? null
+      }
+      return {
+        ...mail,
+        attachments: attsByMsg.get(row.id) ?? [],
+        canManageDraftSharing: row.userId === user.id,
+      }
+    }),
+  )
 }
 
 export async function getMessage(id: number): Promise<MailMessage | null> {
@@ -369,6 +477,7 @@ export async function getMessage(id: number): Promise<MailMessage | null> {
     const content = await parseMessageContent(mail.body)
     mail.body = content.text
     mail.htmlBody = content.html
+    mail.listUnsubscribe = content.listUnsubscribe ?? null
   }
   return {
     ...mail,
@@ -377,6 +486,45 @@ export async function getMessage(id: number): Promise<MailMessage | null> {
     assignment: assignment ?? null,
     canManageDraftSharing: row.userId === user.id,
   }
+}
+
+export async function setFollowUp(id: number, until: Date | null) {
+  const { user, team } = await getUserAndTeam()
+  await assertDraftsOwned([id], team.id, user.id)
+  await db
+    .update(message)
+    .set({ followUpAt: until })
+    .where(and(eq(message.teamId, team.id), eq(message.id, id)))
+  revalidatePath("/")
+}
+
+export async function triggerOneClickUnsubscribe(messageId: number): Promise<{ ok: boolean; mode: "one-click" | "url" | "mailto" | "none"; target?: string }> {
+  const { user, team } = await getUserAndTeam()
+  const [row] = await db
+    .select({ body: message.body, folderType: message.folderType, userId: message.userId, draftShared: message.draftShared })
+    .from(message)
+    .where(and(eq(message.teamId, team.id), eq(message.id, messageId)))
+    .limit(1)
+  if (!row) throw new AppError("Message not found", "NOT_FOUND", 404)
+  if (row.folderType === "drafts" && row.userId !== user.id && !row.draftShared) {
+    throw new AppError("Forbidden", "FORBIDDEN", 403)
+  }
+  if (!looksLikeRawEmail(row.body)) return { ok: false, mode: "none" }
+  const parsed = await parseMessageContent(row.body)
+  const info = parsed.listUnsubscribe
+  if (!info) return { ok: false, mode: "none" }
+  if (info.oneClick && info.url && /^https:\/\//i.test(info.url)) {
+    const res = await fetch(info.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "List-Unsubscribe=One-Click",
+    })
+    if (!res.ok) throw new AppError("Unsubscribe request failed", "BAD_GATEWAY", 502)
+    return { ok: true, mode: "one-click" }
+  }
+  if (info.url) return { ok: true, mode: "url", target: info.url }
+  if (info.mailto) return { ok: true, mode: "mailto", target: info.mailto }
+  return { ok: false, mode: "none" }
 }
 
 export async function getFolderCounts(accountId: number | "all"): Promise<FolderCount[]> {
@@ -439,15 +587,29 @@ export async function toggleFlag(id: number, isFlagged: boolean) {
   if (errors.length) throw errors[0]
 }
 
-export async function moveToFolder(ids: number[], folderType: FolderType) {
+export async function moveToFolder(ids: number[], destination: FolderType | { customFolderId: number }) {
   const { user, team } = await getUserAndTeam()
   if (ids.length === 0) return
   await assertDraftsOwned(ids, team.id, user.id)
+  if (typeof destination === "object") {
+    const [ownedFolder] = await db
+      .select({ id: folder.id })
+      .from(folder)
+      .where(and(eq(folder.id, destination.customFolderId), eq(folder.teamId, team.id)))
+      .limit(1)
+    if (!ownedFolder) throw new AppError("Folder not found", "NOT_FOUND", 404)
+    await db
+      .update(message)
+      .set({ folderType: "custom", customFolderId: ownedFolder.id })
+      .where(and(eq(message.teamId, team.id), inArray(message.id, ids)))
+    revalidatePath("/")
+    return
+  }
   const rows = await loadMutationRows(ids, team.id, user.id)
-  const { outcomes, errors } = await applyImapOperation(rows, { type: "move", destination: folderType })
+  const { outcomes, errors } = await applyImapOperation(rows, { type: "move", destination })
   const safeIds = idsSafeToUpdate(rows, outcomes)
   if (safeIds.length) {
-    await db.update(message).set({ folderType }).where(and(eq(message.teamId, team.id), inArray(message.id, safeIds)))
+    await db.update(message).set({ folderType: destination, customFolderId: null }).where(and(eq(message.teamId, team.id), inArray(message.id, safeIds)))
   }
   for (const outcome of outcomes) {
     if (!outcome.destinationPath) continue
@@ -513,9 +675,12 @@ export async function saveDraft(input: {
   accountId: number
   to: string
   cc: string
+  bcc?: string
   subject: string
   body: string
   htmlBody: string
+  keepAttachmentIds?: number[]
+  newAttachments?: { filename: string; mimeType: string; size: number; contentBase64: string }[]
 }) {
   const { user, team } = await getUserAndTeam()
   if (input.draftId !== undefined && (!Number.isSafeInteger(input.draftId) || input.draftId < 1)) {
@@ -554,7 +719,29 @@ export async function saveDraft(input: {
   }
 
   const body = input.body.slice(0, 1_000_000)
-  const htmlBody = input.htmlBody ? sanitizeEmailHtml(input.htmlBody.slice(0, 2_000_000)) : null
+  const rawHtml = input.htmlBody ? input.htmlBody.slice(0, 5_000_000) : ""
+  const extractedInlineImages: { placeholder: string; filename: string; mimeType: string; size: number; contentBase64: string }[] = []
+  const htmlWithPlaceholders = rawHtml.replace(
+    /src=(["'])data:image\/(png|jpeg|gif|webp);base64,([a-z\d+/]+={0,2})\1/gi,
+    (_match, quote: string, extension: string, encoded: string) => {
+      const content = Buffer.from(encoded, "base64")
+      if (!content.length || content.length > 5 * 1024 * 1024) {
+        throw new AppError("Each inserted image must be 5 MB or smaller", "VALIDATION", 400)
+      }
+      const normalizedType = extension.toLowerCase() === "jpg" ? "jpeg" : extension.toLowerCase()
+      const idx = extractedInlineImages.length
+      const placeholder = `__POSTBOX_INLINE_${idx}__`
+      extractedInlineImages.push({
+        placeholder,
+        filename: `inline-image-${idx + 1}.${normalizedType === "jpeg" ? "jpg" : normalizedType}`,
+        mimeType: `image/${normalizedType}`,
+        size: content.length,
+        contentBase64: encoded,
+      })
+      return `src=${quote}${placeholder}${quote}`
+    },
+  )
+  let htmlBody = htmlWithPlaceholders ? sanitizeEmailHtml(htmlWithPlaceholders) : null
   const values = {
     teamId: team.id,
     userId: existingDraft?.userId ?? user.id,
@@ -564,6 +751,7 @@ export async function saveDraft(input: {
     fromAddress: isCollaborator ? existingDraft!.fromAddress : account!.emailAddress,
     toAddresses: input.to.slice(0, 10_000),
     ccAddresses: input.cc.slice(0, 10_000),
+    bccAddresses: (input.bcc ?? "").slice(0, 10_000),
     subject: input.subject.slice(0, 10_000),
     preview: body.replace(/\s+/g, " ").slice(0, 110).trim(),
     body,
@@ -578,6 +766,9 @@ export async function saveDraft(input: {
     receivedAt: new Date(),
   }
 
+  let savedDraftId: number
+  let savedRevision: number
+
   if (existingDraft) {
     const [updated] = await db
       .update(message)
@@ -590,28 +781,92 @@ export async function saveDraft(input: {
         or(eq(message.userId, user.id), eq(message.draftShared, true)),
       ))
       .returning({ id: message.id, draftRevision: message.draftRevision })
-    if (updated) {
-      if (existingDraft.draftShared !== (input.shareWithTeam ?? existingDraft.draftShared) && !isCollaborator) {
-        await recordTeamAuditLog({
-          teamId: team.id,
-          actorId: user.id,
-          action: input.shareWithTeam ? "draft_shared" : "draft_unshared",
-          targetType: "draft",
-          targetId: existingDraft.id,
-        })
-      }
-      revalidatePath("/")
-      return { draftId: updated.id, draftRevision: updated.draftRevision }
+    if (!updated) {
+      throw new AppError("This draft changed in another window. Reload the latest version before saving.", "CONFLICT", 409)
     }
-    throw new AppError("This draft changed in another window. Reload the latest version before saving.", "CONFLICT", 409)
+    savedDraftId = updated.id
+    savedRevision = updated.draftRevision
+    if (existingDraft.draftShared !== (input.shareWithTeam ?? existingDraft.draftShared) && !isCollaborator) {
+      await recordTeamAuditLog({
+        teamId: team.id,
+        actorId: user.id,
+        action: input.shareWithTeam ? "draft_shared" : "draft_unshared",
+        targetType: "draft",
+        targetId: existingDraft.id,
+      })
+    }
+  } else {
+    const [created] = await db.insert(message).values({ ...values, draftRevision: 1 }).returning({ id: message.id, draftRevision: message.draftRevision })
+    savedDraftId = created.id
+    savedRevision = created.draftRevision
+    if (values.draftShared) {
+      await recordTeamAuditLog({ teamId: team.id, actorId: user.id, action: "draft_shared", targetType: "draft", targetId: created.id })
+    }
   }
 
-  const [created] = await db.insert(message).values({ ...values, draftRevision: 1 }).returning({ id: message.id, draftRevision: message.draftRevision })
-  if (values.draftShared) {
-    await recordTeamAuditLog({ teamId: team.id, actorId: user.id, action: "draft_shared", targetType: "draft", targetId: created.id })
+  // Sync draft attachments & inline images
+  const inlineReferencedIds = new Set<number>()
+  if (htmlBody) {
+    for (const match of htmlBody.matchAll(/\/api\/attachments\/(\d+)\?inline=1/g)) {
+      const idNum = Number(match[1])
+      if (Number.isSafeInteger(idNum) && idNum > 0) inlineReferencedIds.add(idNum)
+    }
   }
+  const keepIds = new Set<number>([
+    ...(input.keepAttachmentIds ?? []).filter((id) => Number.isSafeInteger(id) && id > 0),
+    ...inlineReferencedIds,
+  ])
+  const existingAtts = await db
+    .select({ id: attachment.id })
+    .from(attachment)
+    .where(and(eq(attachment.teamId, team.id), eq(attachment.messageId, savedDraftId)))
+  const toDeleteIds = existingAtts.map((a) => a.id).filter((id) => !keepIds.has(id))
+  if (toDeleteIds.length) {
+    await db.delete(attachment).where(and(eq(attachment.teamId, team.id), inArray(attachment.id, toDeleteIds)))
+  }
+
+  if (extractedInlineImages.length) {
+    for (const img of extractedInlineImages) {
+      const [inserted] = await db.insert(attachment).values({
+        teamId: team.id,
+        userId: user.id,
+        messageId: savedDraftId,
+        filename: img.filename,
+        mimeType: img.mimeType,
+        size: img.size,
+        contentBase64: img.contentBase64,
+      }).returning({ id: attachment.id })
+      if (htmlBody) {
+        htmlBody = htmlBody.split(img.placeholder).join(`/api/attachments/${inserted.id}?inline=1`)
+        inlineReferencedIds.add(inserted.id)
+      }
+    }
+    await db.update(message).set({ htmlBody }).where(and(eq(message.teamId, team.id), eq(message.id, savedDraftId)))
+  }
+
+  if (input.newAttachments?.length) {
+    for (const file of input.newAttachments) {
+      await db.insert(attachment).values({
+        teamId: team.id,
+        userId: user.id,
+        messageId: savedDraftId,
+        filename: file.filename.replace(/[\\/\r\n"]/g, "_"),
+        mimeType: file.mimeType || "application/octet-stream",
+        size: file.size,
+        contentBase64: file.contentBase64,
+      })
+    }
+  }
+
+  const finalAtts = await db
+    .select({ id: attachment.id, filename: attachment.filename, mimeType: attachment.mimeType, size: attachment.size })
+    .from(attachment)
+    .where(and(eq(attachment.teamId, team.id), eq(attachment.messageId, savedDraftId)))
+  const regularAtts = finalAtts.filter((a) => !inlineReferencedIds.has(a.id))
+  await db.update(message).set({ hasAttachments: regularAtts.length > 0 }).where(and(eq(message.teamId, team.id), eq(message.id, savedDraftId)))
+
   revalidatePath("/")
-  return { draftId: created.id, draftRevision: created.draftRevision }
+  return { draftId: savedDraftId, draftRevision: savedRevision, htmlBody, attachments: regularAtts }
 }
 
 export async function sendMessage(formData: FormData) {
@@ -650,8 +905,33 @@ export async function sendMessage(formData: FormData) {
     size: file.size,
   })))
 
+  const { user, team } = await getUserAndTeam()
+
+  // Include persisted draft attachments (if any) and inline draft images (/api/attachments/<id>?inline=1)
+  const keepAttachmentIds = formData
+    .getAll("keepAttachmentIds")
+    .map((val) => Number(val))
+    .filter((id) => Number.isSafeInteger(id) && id > 0)
+
+  if (Number.isSafeInteger(draftId) && draftId > 0 && keepAttachmentIds.length) {
+    const savedAttRows = await db
+      .select()
+      .from(attachment)
+      .where(and(eq(attachment.teamId, team.id), eq(attachment.messageId, draftId), inArray(attachment.id, keepAttachmentIds)))
+    for (const row of savedAttRows) {
+      if (!row.contentBase64) continue
+      const content = Buffer.from(row.contentBase64, "base64")
+      input.attachments.push({
+        filename: row.filename,
+        content,
+        mimeType: row.mimeType,
+        size: content.length,
+      })
+    }
+  }
+
   const inlineImages: { cid: string; dataUrl: string }[] = []
-  const htmlWithCid = (input.htmlBody ?? "").replace(
+  let htmlWithCid = (input.htmlBody ?? "").replace(
     /src=(["'])data:image\/(png|jpeg|gif|webp);base64,([a-z\d+/]+={0,2})\1/gi,
     (match, quote: string, extension: string, encoded: string) => {
       const content = Buffer.from(encoded, "base64")
@@ -683,6 +963,38 @@ export async function sendMessage(formData: FormData) {
     },
   )
 
+  if (Number.isSafeInteger(draftId) && draftId > 0) {
+    const inlineMatches = [...htmlWithCid.matchAll(/src=(["'])\/api\/attachments\/(\d+)\?inline=1\1/gi)]
+    const inlineIds = [...new Set(inlineMatches.map((m) => Number(m[2])).filter((id) => Number.isSafeInteger(id) && id > 0))]
+    if (inlineIds.length) {
+      const inlineRows = await db
+        .select()
+        .from(attachment)
+        .where(and(eq(attachment.teamId, team.id), eq(attachment.messageId, draftId), inArray(attachment.id, inlineIds)))
+      const byId = new Map(inlineRows.map((r) => [r.id, r]))
+      htmlWithCid = htmlWithCid.replace(
+        /src=(["'])\/api\/attachments\/(\d+)\?inline=1\1/gi,
+        (full, quote: string, rawAttId: string) => {
+          const row = byId.get(Number(rawAttId))
+          if (!row?.contentBase64) return full
+          const content = Buffer.from(row.contentBase64, "base64")
+          const cid = `${randomUUID()}@mailapp`
+          const dataUrl = `data:${row.mimeType};base64,${row.contentBase64}`
+          inlineImages.push({ cid, dataUrl })
+          input.attachments.push({
+            filename: row.filename,
+            content,
+            mimeType: row.mimeType,
+            size: content.length,
+            cid,
+            contentDisposition: "inline",
+          })
+          return `src=${quote}cid:${cid}${quote}`
+        },
+      )
+    }
+  }
+
   if (input.attachments.length > 10) throw new AppError("You can send up to 10 attachments and inserted images", "VALIDATION", 400)
   if (input.attachments.reduce((total, file) => total + file.size, 0) > 20 * 1024 * 1024) {
     throw new AppError("Attachments and inserted images must total 20 MB or less", "VALIDATION", 400)
@@ -692,8 +1004,6 @@ export async function sendMessage(formData: FormData) {
     const inline = inlineImages.find((image) => `cid:${image.cid}`.toLowerCase() === cidUrl.toLowerCase())
     return inline?.dataUrl ?? cidUrl
   })
-
-  const { user, team } = await getUserAndTeam()
 
   if (Number.isSafeInteger(draftId) && draftId > 0) {
     const [sourceDraft] = await db.select({ userId: message.userId, folderType: message.folderType, draftRevision: message.draftRevision })
@@ -732,15 +1042,26 @@ export async function sendMessage(formData: FormData) {
       contentDisposition: file.contentDisposition,
     })),
   }
+  const rawScheduledAt = formData.get("scheduledAt")
+  let scheduledAt = new Date(Date.now() + 5_000)
+  let isScheduledLater = false
+  if (typeof rawScheduledAt === "string" && rawScheduledAt.trim()) {
+    const parsedSchedule = new Date(rawScheduledAt)
+    if (!Number.isFinite(parsedSchedule.getTime()) || parsedSchedule.getTime() <= Date.now() + 10_000) {
+      throw new AppError("Scheduled send time must be in the future", "VALIDATION", 400)
+    }
+    scheduledAt = parsedSchedule
+    isScheduledLater = true
+  }
   const [queued] = await db.insert(outgoingQueue).values({
     teamId: team.id,
     userId: user.id,
     accountId: input.accountId,
     payload,
-    scheduledAt: new Date(Date.now() + 5_000),
+    scheduledAt,
   }).returning({ id: outgoingQueue.id })
   revalidatePath("/")
-  return { ok: true, queuedId: queued.id }
+  return { ok: true, queuedId: queued.id, scheduledAt: isScheduledLater ? scheduledAt.toISOString() : undefined }
 }
 
 export async function cancelQueuedMessage(queueId: number) {

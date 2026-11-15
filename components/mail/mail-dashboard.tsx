@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useCallback, useRef } from "react"
+import { useState, useCallback, useRef, useEffect, useMemo } from "react"
 import useSWR from "swr"
 import useSWRInfinite from "swr/infinite"
 import { MailHeader } from "./mail-header"
@@ -18,9 +18,13 @@ import { listLabels, deleteLabel, toggleLabelOnMessage, toggleLabelOnMessages } 
 import { CreateFolderDialog } from "./create-folder-dialog"
 import { CreateLabelDialog } from "./create-label-dialog"
 import { EditAccountDialog } from "./edit-account-dialog"
+import { ShortcutsDialog } from "./shortcuts-dialog"
+import { CommandPalette, type CommandItem } from "./command-palette"
+import { RulesDialog } from "./rules-dialog"
 import {
   listMessages,
   getMessage,
+  getThreadMessages,
   getFolderCounts,
   setRead,
   toggleStar as toggleStarAction,
@@ -41,7 +45,7 @@ import { toast } from "sonner"
 
 type MessageCursor = { receivedAt: string; id: number }
 type MessagePage = { messages: MailMessage[]; nextCursor: MessageCursor | null }
-type MessagePageKey = readonly [string, number | "all", FolderType, string | null, string, number | null, MessageCursor | null]
+type MessagePageKey = readonly [string, number | "all", FolderType, number | null, string | null, string, number | null, MessageCursor | null]
 
 export function MailDashboard({ user, needsOnboarding }: { user: { name: string; email: string }; needsOnboarding?: boolean }) {
   const [selectedAccount, setSelectedAccount] = useState<number | "all">("all")
@@ -65,6 +69,9 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
   const [labelDialogOpen, setLabelDialogOpen] = useState(false)
   const [selectedLabelId, setSelectedLabelId] = useState<number | null>(null)
   const [editAccount, setEditAccount] = useState<MailAccount | null>(null)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [commandOpen, setCommandOpen] = useState(false)
+  const [rulesOpen, setRulesOpen] = useState(false)
   const [showOnboarding, setShowOnboarding] = useState(needsOnboarding ?? false)
 
   const { data: accounts = [], mutate: mutateAccounts } = useSWR("accounts", () => getAccounts())
@@ -87,15 +94,17 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
         "messages",
         selectedAccount,
         selectedFolder,
+        selectedCustomFolderId,
         selectedSmartFolder,
         debouncedSearch,
         selectedLabelId,
         pageIndex === 0 ? null : previousPageData!.nextCursor,
       ]
     },
-    ([, accountId, folderType, smartFolder, query, labelId, cursor]) => listMessages({
+    ([, accountId, folderType, customFolderId, smartFolder, query, labelId, cursor]) => listMessages({
       accountId,
       folderType,
+      customFolderId: customFolderId ?? undefined,
       smartFolder: smartFolder ?? undefined,
       search: query,
       labelId,
@@ -115,6 +124,11 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
   const { data: openMessage = null, mutate: mutateOpen } = useSWR(
     selectedId ? ["message", selectedId] : null,
     () => getMessage(selectedId as number),
+  )
+
+  const { data: threadMessages = [], mutate: mutateThread } = useSWR(
+    selectedId ? ["thread", selectedId] : null,
+    () => getThreadMessages(selectedId as number),
   )
 
   const handleSyncAccount = useCallback(async (accountId: number) => {
@@ -144,13 +158,53 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
     await deleteFolder(id)
     if (selectedCustomFolderId === id) setSelectedCustomFolderId(null)
     mutateFolders()
-  }, [selectedCustomFolderId, mutateFolders])
+    mutateMessages()
+    mutateCounts()
+  }, [selectedCustomFolderId, mutateFolders, mutateMessages, mutateCounts])
+
+  const handleMoveToCustomFolder = useCallback(async (ids: number[], folderId: number) => {
+    if (ids.length === 0) return
+    const target = customFolders.find((f) => f.id === folderId)
+    try {
+      await moveToFolder(ids, { customFolderId: folderId })
+      if (selectedId && ids.includes(selectedId)) setSelectedId(null)
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        ids.forEach((id) => next.delete(id))
+        return next
+      })
+      toast.success(target ? `Moved to ${target.name}` : "Moved to folder")
+      mutateMessages()
+      mutateCounts()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not move messages")
+    }
+  }, [customFolders, selectedId, mutateMessages, mutateCounts])
+
+  const handleDropToFolder = useCallback(async (ids: number[], folderType: FolderType) => {
+    if (ids.length === 0) return
+    try {
+      await moveToFolder(ids, folderType)
+      if (selectedId && ids.includes(selectedId)) setSelectedId(null)
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        ids.forEach((id) => next.delete(id))
+        return next
+      })
+      toast.success(`Moved to ${folderType}`)
+      mutateMessages()
+      mutateCounts()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not move messages")
+    }
+  }, [selectedId, mutateMessages, mutateCounts])
 
   const refreshAll = useCallback(() => {
     mutateMessages()
     mutateCounts()
     mutateAccounts()
     mutateOpen()
+    mutateThread()
     mutateFolders()
   }, [mutateMessages, mutateCounts, mutateAccounts, mutateOpen, mutateFolders])
 
@@ -363,9 +417,11 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
       accountId: openMessage.accountId,
       to: openMessage.toAddresses,
       cc: openMessage.ccAddresses,
+      bcc: openMessage.bccAddresses ?? "",
       subject: openMessage.subject,
       body: openMessage.body,
       htmlBody: openMessage.htmlBody,
+      attachments: openMessage.attachments,
       fromAddress: openMessage.fromAddress,
       draftRevision: openMessage.draftRevision,
       draftShared: openMessage.draftShared,
@@ -457,11 +513,190 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
         setMessagePageCount(1)
         setSidebarOpen(false)
         break
+      case "showShortcuts":
+        setShortcutsOpen(true)
+        break
     }
   }
 
-  useKeyboardShortcuts(handleShortcut, !addOpen && !composeOpen)
+  useKeyboardShortcuts(handleShortcut, !addOpen && !composeOpen && !shortcutsOpen && !commandOpen && !rulesOpen)
   useDesktopNotifications(messages)
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault()
+        setCommandOpen((prev) => !prev)
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [])
+
+  const commandItems = useMemo<CommandItem[]>(() => {
+    const items: CommandItem[] = [
+      {
+        id: "action:compose",
+        label: "Compose new message",
+        group: "Actions",
+        shortcut: "C",
+        onSelect: () => openCompose(),
+      },
+      {
+        id: "action:rules",
+        label: "Manage inbox rules & automations",
+        group: "Actions",
+        keywords: "filter automation rules",
+        onSelect: () => setRulesOpen(true),
+      },
+      {
+        id: "action:search",
+        label: "Focus search bar",
+        group: "Actions",
+        shortcut: "/",
+        onSelect: () => searchRef.current?.focus(),
+      },
+      {
+        id: "action:shortcuts",
+        label: "Keyboard shortcuts cheat sheet",
+        group: "Actions",
+        shortcut: "?",
+        onSelect: () => setShortcutsOpen(true),
+      },
+      {
+        id: "action:add-account",
+        label: "Add mail account",
+        group: "Actions",
+        onSelect: () => setAddOpen(true),
+      },
+    ]
+
+    if (openMessage) {
+      items.push(
+        {
+          id: "msg:reply",
+          label: `Reply to "${openMessage.subject || "(no subject)"}"`,
+          group: "Current Message",
+          shortcut: "R",
+          onSelect: () => handleReply(),
+        },
+        {
+          id: "msg:archive",
+          label: openMessage.folderType === "spam" ? "Not spam · move to inbox" : "Archive message",
+          group: "Current Message",
+          shortcut: "E",
+          onSelect: () => handleArchive(),
+        },
+        {
+          id: "msg:delete",
+          label: "Delete message",
+          group: "Current Message",
+          shortcut: "#",
+          onSelect: () => handleDelete(),
+        },
+        {
+          id: "msg:star",
+          label: openMessage.isStarred ? "Remove star" : "Star message",
+          group: "Current Message",
+          shortcut: "S",
+          onSelect: () => handleToggleStar(),
+        },
+        {
+          id: "msg:read",
+          label: openMessage.isRead ? "Mark as unread" : "Mark as read",
+          group: "Current Message",
+          shortcut: "U",
+          onSelect: () => handleToggleRead(),
+        }
+      )
+    }
+
+    const stdFolders: { id: FolderType; label: string; shortcut?: string }[] = [
+      { id: "inbox", label: "Go to Inbox", shortcut: "G I" },
+      { id: "sent", label: "Go to Sent", shortcut: "G S" },
+      { id: "drafts", label: "Go to Drafts", shortcut: "G D" },
+      { id: "spam", label: "Go to Spam" },
+      { id: "archive", label: "Go to Archive", shortcut: "G A" },
+      { id: "trash", label: "Go to Trash", shortcut: "G T" },
+    ]
+    for (const f of stdFolders) {
+      items.push({
+        id: `folder:${f.id}`,
+        label: f.label,
+        group: "Folders",
+        shortcut: f.shortcut,
+        onSelect: () => {
+          setSelectedFolder(f.id)
+          setSelectedCustomFolderId(null)
+          setSelectedSmartFolder(null)
+          setSelectedLabelId(null)
+          setSelectedId(null)
+          setSelectedIds(new Set())
+          setMessagePageCount(1)
+        },
+      })
+    }
+
+    for (const cf of customFolders) {
+      items.push({
+        id: `custom-folder:${cf.id}`,
+        label: `Folder: ${cf.name}`,
+        group: "Custom Folders",
+        onSelect: () => {
+          setSelectedCustomFolderId(cf.id)
+          setSelectedSmartFolder(null)
+          setSelectedLabelId(null)
+          setSelectedId(null)
+          setSelectedIds(new Set())
+          setMessagePageCount(1)
+        },
+      })
+    }
+
+    for (const lbl of labels) {
+      items.push({
+        id: `label:${lbl.id}`,
+        label: `Label: ${lbl.name}`,
+        group: "Labels",
+        onSelect: () => {
+          setSelectedLabelId(lbl.id)
+          setSelectedCustomFolderId(null)
+          setSelectedSmartFolder(null)
+          setSelectedId(null)
+          setSelectedIds(new Set())
+          setMessagePageCount(1)
+        },
+      })
+    }
+
+    items.push({
+      id: "account:all",
+      label: "Switch to All accounts",
+      group: "Accounts",
+      onSelect: () => {
+        setSelectedAccount("all")
+        setSelectedId(null)
+        setSelectedIds(new Set())
+        setMessagePageCount(1)
+      },
+    })
+    for (const acc of accounts) {
+      items.push({
+        id: `account:${acc.id}`,
+        label: `Account: ${acc.displayName || acc.emailAddress}`,
+        group: "Accounts",
+        keywords: acc.emailAddress,
+        onSelect: () => {
+          setSelectedAccount(acc.id)
+          setSelectedId(null)
+          setSelectedIds(new Set())
+          setMessagePageCount(1)
+        },
+      })
+    }
+
+    return items
+  }, [openMessage, customFolders, labels, accounts])
 
   function handleOnboardingDone() {
     setShowOnboarding(false)
@@ -551,6 +786,8 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
             onSelectCustomFolder={handleSelectCustomFolder}
             onCreateFolder={() => setFolderDialogOpen(true)}
             onDeleteFolder={handleDeleteCustomFolder}
+            onDropMessagesToFolder={handleDropToFolder}
+            onDropMessagesToCustomFolder={handleMoveToCustomFolder}
             labels={labels}
             selectedLabelId={selectedLabelId}
             onSelectLabel={(labelId) => {
@@ -606,7 +843,13 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
             onBatchDelete={handleBatchDelete}
             onBatchMarkRead={handleBatchMarkRead}
             onBatchStar={handleBatchStar}
-            activeLabelName={labels.find((item) => item.id === selectedLabelId)?.name ?? ({ starred: "Starred", attachments: "With Attachments", unread: "Unread", snoozed: "Snoozed", assigned: "Assigned to me" }[selectedSmartFolder ?? ""])}
+            customFolders={customFolders}
+            onMoveToCustomFolder={handleMoveToCustomFolder}
+            activeLabelName={
+              customFolders.find((f) => f.id === selectedCustomFolderId)?.name
+              ?? labels.find((item) => item.id === selectedLabelId)?.name
+              ?? ({ starred: "Starred", attachments: "With Attachments", unread: "Unread", snoozed: "Snoozed", assigned: "Assigned to me" }[selectedSmartFolder ?? ""])
+            }
             labels={labels}
             onBatchToggleLabel={async (labelId, add) => {
               try {
@@ -633,6 +876,7 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
           )}
           <ReadingPane
             message={openMessage}
+            threadMessages={threadMessages}
             accounts={accounts}
             onReply={handleReply}
             onReplyAll={handleReplyAll}
@@ -645,6 +889,17 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
             onSnooze={handleSnooze}
             onUnsnooze={handleUnsnooze}
             onEditDraft={handleEditDraft}
+            onQuickReply={(replyText) => {
+              if (!openMessage) return
+              openCompose({
+                accountId: openMessage.accountId,
+                to: openMessage.fromAddress,
+                subject: openMessage.subject.startsWith("Re:") ? openMessage.subject : `Re: ${openMessage.subject}`,
+                body: `${replyText}\n\n${quotePrefix(openMessage)}`,
+              })
+            }}
+            customFolders={customFolders}
+            onMoveToCustomFolder={(folderId) => openMessage && void handleMoveToCustomFolder([openMessage.id], folderId)}
             labels={labels}
             onToggleLabel={async (labelId, add) => {
               if (!openMessage) return
@@ -696,6 +951,9 @@ export function MailDashboard({ user, needsOnboarding }: { user: { name: string;
           refreshAll()
         }}
       />
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} items={commandItems} />
+      <RulesDialog open={rulesOpen} onOpenChange={setRulesOpen} labels={labels} />
 
       {showOnboarding && accounts.length === 0 && (
         <OnboardingOverlay

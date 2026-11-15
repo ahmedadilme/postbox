@@ -1,5 +1,6 @@
 "use client"
 
+import { useState } from "react"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -36,7 +37,11 @@ import {
   ShieldCheck,
   ShieldAlert,
   Check,
+  Folder,
+  SlidersHorizontal,
+  X,
 } from "lucide-react"
+import type { SidebarCustomFolder } from "./mail-sidebar"
 
 const FOLDER_LABELS: Record<FolderType, string> = {
   inbox: "Inbox",
@@ -45,6 +50,26 @@ const FOLDER_LABELS: Record<FolderType, string> = {
   spam: "Spam",
   archive: "Archive",
   trash: "Trash",
+}
+
+type SplitTab = "all" | "primary" | "newsletters" | "notifications"
+
+function classifyMessage(m: MailMessage): Exclude<SplitTab, "all"> {
+  if (
+    m.listUnsubscribe ||
+    /\b(newsletter|digest|unsubscribe|weekly|substack|mailchimp|beehiiv)\b/i.test(`${m.fromAddress} ${m.subject}`)
+  ) {
+    return "newsletters"
+  }
+  if (
+    /^(no-?reply|notifications?|alerts?|mailer-daemon|updates?|support|security|billing|receipts?|github|gitlab|jira|linear|vercel|stripe|sentry)@/i.test(
+      m.fromAddress
+    ) ||
+    /\b(receipt|invoice|verification code|security alert|password reset|notification)\b/i.test(m.subject)
+  ) {
+    return "notifications"
+  }
+  return "primary"
 }
 
 export function MessageList({
@@ -83,6 +108,8 @@ export function MessageList({
   onBatchDelete,
   onBatchMarkRead,
   onBatchStar,
+  customFolders = [],
+  onMoveToCustomFolder,
 }: {
   messages: MailMessage[]
   activeLabelName?: string
@@ -113,6 +140,8 @@ export function MessageList({
   onOpenMenu: () => void
   searchRef?: React.RefObject<HTMLInputElement | null>
   selectedIds: Set<number>
+  customFolders?: SidebarCustomFolder[]
+  onMoveToCustomFolder?: (ids: number[], folderId: number) => void
   onToggleSelect: (id: number) => void
   onSelectAll: () => void
   onBatchArchive: () => void
@@ -120,11 +149,67 @@ export function MessageList({
   onBatchMarkRead: () => void
   onBatchStar?: (isStarred: boolean) => void
 }) {
+  const [splitTab, setSplitTab] = useState<SplitTab>("all")
+  const showSplitTabs = selectedFolder === "inbox" && !activeLabelName && !search.trim()
+  const visibleMessages =
+    showSplitTabs && splitTab !== "all" ? messages.filter((m) => classifyMessage(m) === splitTab) : messages
+
   const accountColor = (id: number) => accounts.find((a) => a.id === id)?.color ?? "#2563eb"
   const batchMode = selectedIds.size > 0
-  const allSelected = messages.length > 0 && messages.every((m) => selectedIds.has(m.id))
+  const allSelected = visibleMessages.length > 0 && visibleMessages.every((m) => selectedIds.has(m.id))
   const partiallySelected = selectedIds.size > 0 && !allSelected
   const allSelectedStarred = selectedIds.size > 0 && Array.from(selectedIds).every((id) => messages.find((m) => m.id === id)?.isStarred)
+
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [filterFrom, setFilterFrom] = useState("")
+  const [filterTo, setFilterTo] = useState("")
+  const [filterSubject, setFilterSubject] = useState("")
+  const [filterAfter, setFilterAfter] = useState("")
+  const [filterBefore, setFilterBefore] = useState("")
+
+  const operatorMatches = [...search.matchAll(/\b(from|to|cc|subject|has|is|before|after):(?:"[^"]+"|'[^']+'|\S+)/gi)]
+  const activeChips = operatorMatches.map((m) => m[0])
+
+  function hasToken(token: string) {
+    return new RegExp(`(?:^|\\s)${token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`, "i").test(search)
+  }
+
+  function toggleToken(token: string) {
+    if (hasToken(token)) {
+      const next = search
+        .replace(new RegExp(`(?:^|\\s)${token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`, "gi"), " ")
+        .replace(/\s+/g, " ")
+        .trim()
+      onSearch(next)
+    } else {
+      onSearch(search.trim() ? `${search.trim()} ${token}` : token)
+    }
+  }
+
+  function removeChip(chip: string) {
+    const escaped = chip.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    onSearch(search.replace(new RegExp(`(?:^|\\s)${escaped}(?=\\s|$)`, "gi"), " ").replace(/\s+/g, " ").trim())
+  }
+
+  function applyFilterPanel(e: React.FormEvent) {
+    e.preventDefault()
+    const parts: string[] = []
+    if (filterFrom.trim()) parts.push(`from:${/\s/.test(filterFrom.trim()) ? `"${filterFrom.trim()}"` : filterFrom.trim()}`)
+    if (filterTo.trim()) parts.push(`to:${/\s/.test(filterTo.trim()) ? `"${filterTo.trim()}"` : filterTo.trim()}`)
+    if (filterSubject.trim()) parts.push(`subject:${/\s/.test(filterSubject.trim()) ? `"${filterSubject.trim()}"` : filterSubject.trim()}`)
+    if (filterAfter.trim()) parts.push(`after:${filterAfter.trim()}`)
+    if (filterBefore.trim()) parts.push(`before:${filterBefore.trim()}`)
+    if (parts.length) {
+      const base = search.trim()
+      onSearch(base ? `${base} ${parts.join(" ")}` : parts.join(" "))
+      setFilterFrom("")
+      setFilterTo("")
+      setFilterSubject("")
+      setFilterAfter("")
+      setFilterBefore("")
+    }
+    setFiltersOpen(false)
+  }
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col border-r border-border bg-background md:w-96 md:shrink-0">
@@ -154,10 +239,150 @@ export function MessageList({
             onChange={(e) => onSearch(e.target.value)}
             placeholder="Search mail (try from: or is:unread)"
             title="Search by from:, to:, cc:, subject:, has:attachment, is:unread/read/starred/flagged, before:YYYY-MM-DD, or after:YYYY-MM-DD. Use quotes for phrases."
-            className="h-9 pl-8"
+            className="h-9 pl-8 pr-14"
           />
+          <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+            {search && (
+              <button
+                type="button"
+                onClick={() => onSearch("")}
+                aria-label="Clear search"
+                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((v) => !v)}
+              aria-label="Search filters"
+              title="Search filters"
+              className={cn(
+                "rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground",
+                filtersOpen && "bg-accent text-foreground",
+              )}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
+
+        {/* Quick filter chips */}
+        <div className="flex flex-wrap items-center gap-1">
+          {[
+            { label: "Unread", token: "is:unread" },
+            { label: "Starred", token: "is:starred" },
+            { label: "Flagged", token: "is:flagged" },
+            { label: "Has attachment", token: "has:attachment" },
+          ].map((item) => {
+            const active = hasToken(item.token)
+            return (
+              <button
+                key={item.token}
+                type="button"
+                onClick={() => toggleToken(item.token)}
+                className={cn(
+                  "rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                  active
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-border text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+              >
+                {item.label}
+              </button>
+            )
+          })}
+          {activeChips
+            .filter((chip) => !["is:unread", "is:starred", "is:flagged", "has:attachment"].includes(chip.toLowerCase()))
+            .map((chip) => (
+              <span
+                key={chip}
+                className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary"
+              >
+                {chip}
+                <button type="button" onClick={() => removeChip(chip)} aria-label={`Remove ${chip}`}>
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+        </div>
+
+        {filtersOpen && (
+          <form onSubmit={applyFilterPanel} className="grid grid-cols-2 gap-2 rounded-md border border-border bg-muted/30 p-2.5 text-xs">
+            <Input
+              value={filterFrom}
+              onChange={(e) => setFilterFrom(e.target.value)}
+              placeholder="From (email/domain)"
+              className="h-7 text-xs"
+            />
+            <Input
+              value={filterTo}
+              onChange={(e) => setFilterTo(e.target.value)}
+              placeholder="To"
+              className="h-7 text-xs"
+            />
+            <Input
+              value={filterSubject}
+              onChange={(e) => setFilterSubject(e.target.value)}
+              placeholder="Subject contains"
+              className="col-span-2 h-7 text-xs"
+            />
+            <Input
+              type="date"
+              value={filterAfter}
+              onChange={(e) => setFilterAfter(e.target.value)}
+              title="After date"
+              className="h-7 text-xs"
+            />
+            <Input
+              type="date"
+              value={filterBefore}
+              onChange={(e) => setFilterBefore(e.target.value)}
+              title="Before date"
+              className="h-7 text-xs"
+            />
+            <div className="col-span-2 flex justify-end gap-1.5 pt-1">
+              <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => setFiltersOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" className="h-7 px-2.5 text-xs">
+                Apply filters
+              </Button>
+            </div>
+          </form>
+        )}
       </div>
+
+      {/* 4.6 Split Inbox / Smart Tabs */}
+      {showSplitTabs && (
+        <div className="flex items-center gap-1 border-b border-border bg-muted/10 px-3 py-1">
+          {(
+            [
+              { id: "all", label: "All" },
+              { id: "primary", label: "Primary" },
+              { id: "newsletters", label: "Newsletters" },
+              { id: "notifications", label: "Notifications" },
+            ] as const
+          ).map((tab) => {
+            const activeTab = splitTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSplitTab(tab.id)}
+                className={cn(
+                  "rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                  activeTab
+                    ? "bg-background text-foreground shadow-xs ring-1 ring-border"
+                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                )}
+              >
+                {tab.label}
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       {/* Select all & Batch actions toolbar */}
       <div
@@ -172,9 +397,9 @@ export function MessageList({
             variant="ghost"
             size="sm"
             onClick={onSelectAll}
-            disabled={messages.length === 0}
+            disabled={visibleMessages.length === 0}
             className="h-7 gap-1.5 px-2 text-xs font-medium"
-            title={allSelected ? "Deselect all" : `Select all ${messages.length} messages`}
+            title={allSelected ? "Deselect all" : `Select all ${visibleMessages.length} messages`}
           >
             <span
               className={cn(
@@ -260,6 +485,24 @@ export function MessageList({
                 )) : <DropdownMenuItem disabled>Create a label first</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu>
+            {customFolders.length > 0 && onMoveToCustomFolder && (
+              <DropdownMenu>
+                <DropdownMenuTrigger render={<Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" title="Move to folder" />}>
+                  <Folder className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Move</span>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuLabel className="text-xs">Move to folder</DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  {customFolders.map((cf) => (
+                    <DropdownMenuItem key={cf.id} onClick={() => onMoveToCustomFolder(Array.from(selectedIds), cf.id)}>
+                      <Folder className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>{cf.name}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </div>
         )}
       </div>
@@ -272,7 +515,7 @@ export function MessageList({
             <p className="text-xs text-muted-foreground">Check your connection, then try again.</p>
             <Button variant="outline" size="sm" onClick={onRefresh}>Retry</Button>
           </div>
-        ) : messages.length === 0 ? (
+        ) : visibleMessages.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
             <Inbox className="h-8 w-8 text-muted-foreground" />
             <p className="text-sm font-medium text-foreground">No messages</p>
@@ -282,8 +525,28 @@ export function MessageList({
           </div>
         ) : (
           <ul className="divide-y divide-border">
-            {messages.map((m) => {
-              const active = m.id === selectedId
+            {(() => {
+              if (selectedFolder === "drafts") {
+                return visibleMessages.map((m) => ({ msg: m, count: 1, hasUnread: !m.isRead, isActive: m.id === selectedId }))
+              }
+              const grouped = new Map<string, { msg: MailMessage; count: number; hasUnread: boolean; isActive: boolean }>()
+              const ordered: { msg: MailMessage; count: number; hasUnread: boolean; isActive: boolean }[] = []
+              for (const m of visibleMessages) {
+                const key = m.threadKey || `msg:${m.id}`
+                const existing = grouped.get(key)
+                if (!existing) {
+                  const entry = { msg: m, count: 1, hasUnread: !m.isRead, isActive: m.id === selectedId }
+                  grouped.set(key, entry)
+                  ordered.push(entry)
+                } else {
+                  existing.count += 1
+                  if (!m.isRead) existing.hasUnread = true
+                  if (m.id === selectedId) existing.isActive = true
+                }
+              }
+              return ordered
+            })().map(({ msg: m, count: threadCount, hasUnread, isActive }) => {
+              const active = isActive
               const checked = selectedIds.has(m.id)
               const isMultiSelected = checked && selectedIds.size > 1
 
@@ -294,6 +557,12 @@ export function MessageList({
                       <div
                         role="button"
                         tabIndex={0}
+                        draggable
+                        onDragStart={(e) => {
+                          const dragIds = checked && selectedIds.size > 0 ? Array.from(selectedIds) : [m.id]
+                          e.dataTransfer.setData("application/x-postbox-message-ids", JSON.stringify(dragIds))
+                          e.dataTransfer.effectAllowed = "move"
+                        }}
                         onClick={() => onSelect(m)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
@@ -305,7 +574,7 @@ export function MessageList({
                           active && "bg-accent",
                         )}
                       >
-                        {!m.isRead && (selectedFolder === "inbox" || selectedFolder === "spam") && (
+                        {hasUnread && (selectedFolder === "inbox" || selectedFolder === "spam") && (
                           <span className="absolute left-1.5 top-1/2 h-2 w-2 -translate-y-1/2 rounded-full bg-primary" />
                         )}
                         {/* Checkbox for multi-select */}
@@ -341,15 +610,25 @@ export function MessageList({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="flex items-center justify-between gap-2">
-                            <span
-                              className={cn(
-                                "truncate text-sm",
-                                m.isRead ? "font-normal text-foreground" : "font-semibold text-foreground",
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  "truncate text-sm",
+                                  !hasUnread ? "font-normal text-foreground" : "font-semibold text-foreground",
+                                )}
+                              >
+                                {selectedFolder === "sent" || selectedFolder === "drafts"
+                                  ? `To: ${m.toAddresses}`
+                                  : m.fromName}
+                              </span>
+                              {threadCount > 1 && (
+                                <span
+                                  className="shrink-0 rounded bg-muted px-1.5 py-0.2 text-[11px] font-medium tabular-nums text-muted-foreground"
+                                  title={`${threadCount} messages in thread`}
+                                >
+                                  {threadCount}
+                                </span>
                               )}
-                            >
-                              {selectedFolder === "sent" || selectedFolder === "drafts"
-                                ? `To: ${m.toAddresses}`
-                                : m.fromName}
                             </span>
                             <span className="shrink-0 text-xs text-muted-foreground">{formatListDate(m.receivedAt)}</span>
                           </span>
@@ -545,6 +824,27 @@ export function MessageList({
                               }) : <ContextMenuItem disabled>Create a label first</ContextMenuItem>}
                             </ContextMenuSubContent>
                           </ContextMenuSub>
+
+                          {customFolders.length > 0 && onMoveToCustomFolder && (
+                            <ContextMenuSub>
+                              <ContextMenuSubTrigger>
+                                <Folder className="h-4 w-4" /> Move to folder
+                              </ContextMenuSubTrigger>
+                              <ContextMenuSubContent>
+                                <ContextMenuLabel>Custom folders</ContextMenuLabel>
+                                <ContextMenuSeparator />
+                                {customFolders.map((cf) => (
+                                  <ContextMenuItem
+                                    key={cf.id}
+                                    onClick={() => onMoveToCustomFolder(isMultiSelected ? Array.from(selectedIds) : [m.id], cf.id)}
+                                  >
+                                    <Folder className="h-4 w-4 text-muted-foreground" />
+                                    <span>{cf.name}</span>
+                                  </ContextMenuItem>
+                                ))}
+                              </ContextMenuSubContent>
+                            </ContextMenuSub>
+                          )}
 
                           <ContextMenuSeparator />
                           <ContextMenuItem variant="destructive" onClick={() => onDeleteMessage(m)}>

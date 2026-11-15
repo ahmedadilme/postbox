@@ -7,6 +7,8 @@ import { decrypt } from "@/lib/encryption"
 import { getValidAccessToken } from "@/lib/oauth/refresh"
 import { and, eq, sql, or, isNull, lt } from "drizzle-orm"
 import { processDueOutgoingMessages } from "@/lib/mail/outbox"
+import { sendWebPushToUser } from "@/lib/push/vapid"
+import { applyRulesToSyncedMessage } from "@/app/actions/rules"
 
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.SYNC_CRON_SECRET
@@ -120,6 +122,26 @@ export async function GET(request: NextRequest) {
             size: att.size,
           })
         }
+
+        if (s.folderType === "inbox") {
+          await applyRulesToSyncedMessage(acct.teamId, msg.id, {
+            fromAddress: s.fromAddress,
+            fromName: s.fromName,
+            toAddresses: s.toAddresses,
+            subject: s.subject,
+          }).catch(() => {})
+        }
+      }
+
+      const newInboxUnread = syncedMsgs.filter((s) => s.folderType === "inbox" && !s.isRead)
+      if (newInboxUnread.length > 0) {
+        const first = newInboxUnread[0]
+        await sendWebPushToUser(acct.userId, {
+          title: newInboxUnread.length === 1 ? first.fromName : `${newInboxUnread.length} new emails`,
+          body: newInboxUnread.length === 1 ? first.subject || "(no subject)" : `Latest from ${first.fromName}: ${first.subject || "(no subject)"}`,
+          url: "/app",
+          tag: `postbox-account-${acct.id}`,
+        }).catch(() => {})
       }
 
       await db

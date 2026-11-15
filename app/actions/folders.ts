@@ -1,7 +1,7 @@
 "use server"
 
 import { db } from "@/lib/db"
-import { folder } from "@/lib/db/schema"
+import { folder, message } from "@/lib/db/schema"
 import { and, eq } from "drizzle-orm"
 import { revalidatePath } from "next/cache"
 import { getUserAndTeam } from "@/lib/team"
@@ -44,6 +44,10 @@ export async function renameFolder(folderId: number, name: string) {
 
 export async function deleteFolder(folderId: number) {
   const { user, team } = await getUserAndTeam()
+  await db
+    .update(message)
+    .set({ folderType: "inbox", customFolderId: null })
+    .where(and(eq(message.teamId, team.id), eq(message.customFolderId, folderId)))
   await db.delete(folder).where(and(eq(folder.teamId, team.id), eq(folder.id, folderId)))
   revalidatePath("/")
 }

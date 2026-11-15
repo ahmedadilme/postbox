@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type ChangeEvent } from "react"
 import { AlignCenter, AlignLeft, AlignRight, Bold, Code, ImagePlus, Italic, Link2, List, ListOrdered, Palette, RemoveFormatting, Smile, Underline } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import EmojiPicker from "emoji-picker-react"
+import { toast } from "sonner"
 
 const allowedTags = new Set([
   "A", "B", "BLOCKQUOTE", "BR", "DIV", "EM", "FONT", "H1", "H2", "H3", "HR", "I", "IMG",
@@ -57,7 +59,8 @@ export function sanitizeRichTextHtml(html: string) {
         if (name === "href" || name === "src") {
           const value = attribute.value.trim()
           const safeEmbeddedImage = element.tagName === "IMG" && /^data:image\/(?:png|jpeg|gif|webp);base64,[\da-z+/]+=*$/i.test(value)
-          const allowedProtocol = /^(https?:|mailto:|cid:)/i.test(value) || (name === "href" && value.startsWith("#")) || safeEmbeddedImage
+          const safeInternalAttachment = element.tagName === "IMG" && /^\/api\/attachments\/\d+\?inline=1$/i.test(value)
+          const allowedProtocol = /^(https?:|mailto:|cid:)/i.test(value) || (name === "href" && value.startsWith("#")) || safeEmbeddedImage || safeInternalAttachment
           if (!allowedProtocol || /[\r\n]/.test(value)) element.removeAttribute(attribute.name)
         }
         if (element.tagName === "FONT" && name === "color" && !/^#[\da-f]{3,8}$/i.test(attribute.value)) {
@@ -86,6 +89,8 @@ export function RichTextEditor({
   const imageInputRef = useRef<HTMLInputElement>(null)
   const selectionRef = useRef<Range | null>(null)
   const [emojiOpen, setEmojiOpen] = useState(false)
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [linkUrl, setLinkUrl] = useState("")
   const [sourceMode, setSourceMode] = useState(false)
   const [sourceHtml, setSourceHtml] = useState(value)
 
@@ -130,15 +135,55 @@ export function RichTextEditor({
     setSourceMode(true)
   }
 
+  function insertHtmlAtSelection(safeHtml: string) {
+    const editor = editorRef.current
+    if (!editor) return
+    restoreSelection()
+    const selection = window.getSelection()
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+    if (!range || !editor.contains(range.commonAncestorContainer)) {
+      editor.insertAdjacentHTML("beforeend", safeHtml)
+      return
+    }
+    range.deleteContents()
+    const fragment = range.createContextualFragment(safeHtml)
+    const lastNode = fragment.lastChild
+    range.insertNode(fragment)
+    if (lastNode && selection) {
+      const nextRange = document.createRange()
+      nextRange.setStartAfter(lastNode)
+      nextRange.collapse(true)
+      selection.removeAllRanges()
+      selection.addRange(nextRange)
+    }
+  }
+
+  function applyLink() {
+    const href = linkUrl.trim()
+    if (!/^(https?:\/\/|mailto:)/i.test(href)) {
+      toast.error("Enter a valid http://, https://, or mailto: URL")
+      return
+    }
+    restoreSelection()
+    const selection = window.getSelection()
+    const selectedText = selection?.toString().trim()
+    const escapedHref = href.replace(/&/g, "&amp;").replace(/"/g, "&quot;")
+    const label = (selectedText || href).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c] ?? c)
+    insertHtmlAtSelection(`<a href="${escapedHref}">${label}</a>`)
+    handleInput()
+    setLinkUrl("")
+    setLinkOpen(false)
+  }
+
   function runCommand(command: string, argument?: string) {
     restoreSelection()
     if (command === "createLink") {
-      const href = window.prompt("Enter a link URL")
-      if (!href || !/^(https?:\/\/|mailto:)/i.test(href)) return
-      document.execCommand(command, false, href)
-    } else {
-      document.execCommand(command, false, argument)
+      rememberSelection()
+      setEmojiOpen(false)
+      setLinkOpen((v) => !v)
+      return
     }
+    document.execCommand(command, false, argument)
     const editor = editorRef.current
     if (editor) {
       onChange(sanitizeRichTextHtml(editor.innerHTML))
@@ -156,8 +201,8 @@ export function RichTextEditor({
   }
 
   function insertEmoji(emoji: string) {
-    restoreSelection()
-    document.execCommand("insertText", false, emoji)
+    const escaped = emoji.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c] ?? c)
+    insertHtmlAtSelection(escaped)
     handleInput()
     setEmojiOpen(false)
   }
@@ -170,19 +215,18 @@ export function RichTextEditor({
 
   function insertImage(file: File) {
     if (!/^image\/(png|jpeg|gif|webp)$/i.test(file.type)) {
-      window.alert("Choose a PNG, JPEG, GIF, or WebP image.")
+      toast.error("Choose a PNG, JPEG, GIF, or WebP image.")
       return
     }
     if (file.size > 5 * 1024 * 1024) {
-      window.alert("Images must be 5 MB or smaller.")
+      toast.error("Images must be 5 MB or smaller.")
       return
     }
     const reader = new FileReader()
     reader.onload = () => {
       if (typeof reader.result !== "string") return
-      restoreSelection()
       const safeUrl = reader.result.replace(/&/g, "&amp;").replace(/\"/g, "&quot;")
-      document.execCommand("insertHTML", false, `<img src="${safeUrl}" alt="${file.name.replace(/[&<>\"]/g, "")}" style="max-width: 100%; height: auto;" />`)
+      insertHtmlAtSelection(`<img src="${safeUrl}" alt="${file.name.replace(/[&<>\"]/g, "")}" style="max-width: 100%; height: auto;" />`)
       handleInput()
     }
     reader.readAsDataURL(file)
@@ -199,7 +243,7 @@ export function RichTextEditor({
     const html = event.clipboardData.getData("text/html")
     const plainText = event.clipboardData.getData("text/plain")
     const safe = html ? sanitizeRichTextHtml(html) : plainText.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char).replace(/\r?\n/g, "<br>")
-    document.execCommand("insertHTML", false, safe)
+    insertHtmlAtSelection(safe)
     handleInput()
   }
 
@@ -226,6 +270,27 @@ export function RichTextEditor({
         <input ref={imageInputRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" className="hidden" onChange={handleImageSelected} />
         <Button type="button" variant="ghost" size="icon-sm" aria-label="Clear formatting" title="Clear formatting" onMouseDown={(e) => e.preventDefault()} onClick={() => runCommand("removeFormat")}><RemoveFormatting className="h-4 w-4" /></Button>
         {emojiOpen && <div className="absolute left-1 top-full z-30 overflow-hidden rounded-lg border bg-popover shadow-lg"><EmojiPicker onEmojiClick={(data) => { insertEmoji(data.emoji); setEmojiOpen(false) }} width={320} height={360} previewConfig={{ showPreview: false }} /></div>}
+        {linkOpen && (
+          <div className="absolute left-1 top-full z-30 mt-1 flex items-center gap-1.5 rounded-md border border-border bg-popover p-2 shadow-lg">
+            <Input
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault()
+                  applyLink()
+                } else if (e.key === "Escape") {
+                  setLinkOpen(false)
+                }
+              }}
+              placeholder="https://example.com"
+              className="h-7 w-56 text-xs"
+              autoFocus
+            />
+            <Button type="button" size="sm" className="h-7 px-2 text-xs" onClick={applyLink}>Insert</Button>
+            <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => setLinkOpen(false)}>Cancel</Button>
+          </div>
+        )}
         </div>
         <Button type="button" variant={sourceMode ? "secondary" : "ghost"} size="icon-sm" aria-label={sourceMode ? "Switch to visual editor" : "Edit HTML source"} title={sourceMode ? "Visual editor" : "Edit HTML source"} onClick={toggleSourceMode}><Code className="h-4 w-4" /></Button>
       </div>

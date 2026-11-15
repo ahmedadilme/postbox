@@ -7,6 +7,7 @@ import { revalidatePath } from "next/cache"
 import { syncAllFolders, testConnection as realTestConnection } from "@/lib/mail/provider"
 import { encrypt, decrypt } from "@/lib/encryption"
 import { getValidAccessToken } from "@/lib/oauth/refresh"
+import { applyRulesToSyncedMessage } from "@/app/actions/rules"
 import { getUserAndTeam } from "@/lib/team"
 import { checkLimit } from "@/lib/billing/features"
 import type { MailAccount } from "@/lib/mail/types"
@@ -268,6 +269,15 @@ export async function syncAccount(accountId: number) {
           mimeType: att.mimeType,
           size: att.size,
         })
+      }
+
+      if (s.folderType === "inbox") {
+        await applyRulesToSyncedMessage(team.id, msg.id, {
+          fromAddress: s.fromAddress,
+          fromName: s.fromName,
+          toAddresses: s.toAddresses,
+          subject: s.subject,
+        }).catch(() => {})
       }
     }
 

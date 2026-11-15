@@ -1,5 +1,6 @@
 "use client"
 
+import { useState, type DragEvent } from "react"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -57,6 +58,8 @@ export function MailSidebar({
   onSelectLabel,
   onCreateLabel,
   onDeleteLabel,
+  onDropMessagesToFolder,
+  onDropMessagesToCustomFolder,
   planBadge,
 }: {
   accounts: MailAccount[]
@@ -83,9 +86,23 @@ export function MailSidebar({
   onSelectLabel: (labelId: number | null) => void
   onCreateLabel: () => void
   onDeleteLabel: (labelId: number) => void
+  onDropMessagesToFolder?: (ids: number[], folder: FolderType) => void
+  onDropMessagesToCustomFolder?: (ids: number[], folderId: number) => void
   planBadge?: string
 }) {
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null)
   const countFor = (f: FolderType) => counts.find((c) => c.folderType === f)
+
+  function extractDroppedIds(e: DragEvent): number[] {
+    const raw = e.dataTransfer.getData("application/x-postbox-message-ids")
+    if (!raw) return []
+    try {
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed) ? parsed.filter((id): id is number => Number.isInteger(id)) : []
+    } catch {
+      return []
+    }
+  }
 
   const accountFolders = selectedAccount === "all"
     ? customFolders
@@ -120,12 +137,31 @@ export function MailSidebar({
               const c = countFor(type)
               const badge = type === "inbox" || type === "spam" ? c?.unread : type === "drafts" ? c?.total : undefined
               const active = selectedFolder === type && !selectedCustomFolderId && !selectedLabelId && !selectedSmartFolder
+              const canDrop = type !== "drafts" && type !== "sent"
+              const isDragOver = dragOverTarget === `std:${type}`
               return (
                 <button
                   key={type}
                   onClick={() => onSelectFolder(type)}
+                  onDragOver={(e) => {
+                    if (!canDrop || !onDropMessagesToFolder) return
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = "move"
+                    setDragOverTarget(`std:${type}`)
+                  }}
+                  onDragLeave={() => {
+                    if (isDragOver) setDragOverTarget(null)
+                  }}
+                  onDrop={(e) => {
+                    setDragOverTarget(null)
+                    if (!canDrop || !onDropMessagesToFolder) return
+                    e.preventDefault()
+                    const ids = extractDroppedIds(e)
+                    if (ids.length) onDropMessagesToFolder(ids, type)
+                  }}
                   className={cn(
                     "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
+                    isDragOver && "ring-2 ring-primary bg-primary/10",
                     active
                       ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
                       : "text-sidebar-foreground hover:bg-sidebar-accent/60",
@@ -235,12 +271,31 @@ export function MailSidebar({
                 </button>
               </div>
               <nav className="flex flex-col gap-0.5">
-                {accountFolders.map((f) => (
+                {accountFolders.map((f) => {
+                  const isDragOver = dragOverTarget === `custom:${f.id}`
+                  return (
                   <div key={f.id} className="group flex items-center">
                     <button
                       onClick={() => onSelectCustomFolder(f)}
+                      onDragOver={(e) => {
+                        if (!onDropMessagesToCustomFolder) return
+                        e.preventDefault()
+                        e.dataTransfer.dropEffect = "move"
+                        setDragOverTarget(`custom:${f.id}`)
+                      }}
+                      onDragLeave={() => {
+                        if (isDragOver) setDragOverTarget(null)
+                      }}
+                      onDrop={(e) => {
+                        setDragOverTarget(null)
+                        if (!onDropMessagesToCustomFolder) return
+                        e.preventDefault()
+                        const ids = extractDroppedIds(e)
+                        if (ids.length) onDropMessagesToCustomFolder(ids, f.id)
+                      }}
                       className={cn(
                         "flex flex-1 items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
+                        isDragOver && "ring-2 ring-primary bg-primary/10",
                         selectedCustomFolderId === f.id
                           ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
                           : "text-sidebar-foreground hover:bg-sidebar-accent/60",
@@ -263,7 +318,8 @@ export function MailSidebar({
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>
-                ))}
+                  )
+                })}
               </nav>
             </div>
           )}

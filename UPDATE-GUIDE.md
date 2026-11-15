@@ -60,7 +60,7 @@ List migration files added by this update:
 
 ```bash
 if [ -z "${OLD_REV:-}" ]; then echo "OLD_REV is not set. Record the previous commit before pulling, then keep this SSH session open through this step."; exit 1; fi
-git diff --name-only --diff-filter=A "$OLD_REV" HEAD -- 'lib/db/migrations/*.sql'
+git diff --name-only --diff-filter=A "$OLD_REV" HEAD -- 'lib/db/migrations/*.sql' 'drizzle/*.sql'
 ```
 
 For each listed migration, inspect it, then apply the new files in numeric order. Example:
@@ -69,7 +69,24 @@ For each listed migration, inspect it, then apply the new files in numeric order
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f lib/db/migrations/0012_example.sql
 ```
 
+For the **Phases 1–5 release**, apply these idempotent migrations in order if not already applied:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0001_phase1_custom_folder_fts.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0002_phase3_push_subscriptions.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0003_phase4_concepts.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0004_phase5_byok_ai.sql
+```
+
 Do not rerun every migration on every update. Apply only migrations introduced by the release, and stop on the first SQL error. If an existing migration was changed instead of adding a new one, review the diff and the database state before applying anything.
+
+### Optional environment variables (Phases 3–5)
+
+Check `/etc/postbox/postbox.env` against `.env.example` before restarting:
+
+- `ENCRYPTION_KEY` (already required, 64 hex chars): also encrypts user BYOK AI API keys in `ai_settings`.
+- `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (optional): generate once with `npx web-push generate-vapid-keys` so browser Web Push subscriptions stay valid across restarts.
+- `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` & `MICROSOFT_OAUTH_CLIENT_ID` / `MICROSOFT_OAUTH_CLIENT_SECRET` (optional): for personal/testing-mode OAuth.
 
 ## 4. Restart the app and scheduler
 
@@ -79,6 +96,8 @@ pm2 restart postbox-sync --update-env
 pm2 save
 pm2 status
 ```
+
+> **Optional IMAP IDLE worker:** To enable real-time IMAP IDLE push sync alongside scheduled polling, you can also run `npm run sync:idle` (`scripts/imap-idle-worker.mjs`) as a PM2 process.
 
 Check that the app responds locally and over HTTPS:
 
@@ -127,7 +146,9 @@ If the new app fails after restart, inspect PM2 logs first. To roll back code, c
 
 Keep the database backup and `/etc/postbox/postbox.env` private. The database contains mail, and the environment file contains credentials and encryption keys.
 
+## Quick Update (No New Migrations)
 
+```bash
 cd /home/root/apps/postbox
 git pull --ff-only
 set -a
@@ -136,4 +157,6 @@ set +a
 npm ci --include=dev
 npm run build
 pm2 restart postbox-web --update-env
+pm2 restart postbox-sync --update-env
 pm2 save
+```

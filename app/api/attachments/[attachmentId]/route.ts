@@ -10,7 +10,7 @@ import { getUserAndTeam } from "@/lib/team"
 export const runtime = "nodejs"
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ attachmentId: string }> },
 ) {
   let teamId: string
@@ -34,6 +34,7 @@ export async function GET(
       filename: attachment.filename,
       mimeType: attachment.mimeType,
       size: attachment.size,
+      contentBase64: attachment.contentBase64,
       messageUid: message.messageUid,
       folderPath: message.folderPath,
       subject: message.subject,
@@ -58,6 +59,21 @@ export async function GET(
     .limit(1)
 
   if (!record) return NextResponse.json({ error: "Attachment not found" }, { status: 404 })
+  const inline = new URL(request.url).searchParams.get("inline") === "1"
+  if (record.contentBase64) {
+    const buffer = Buffer.from(record.contentBase64, "base64")
+    const safeAsciiName = record.filename.replace(/[\r\n"\\]/g, "_").replace(/[^\x20-\x7e]/g, "_") || "attachment"
+    const encodedName = encodeURIComponent(record.filename)
+    return new NextResponse(new Uint8Array(buffer), {
+      headers: {
+        "Content-Type": record.mimeType || "application/octet-stream",
+        "Content-Length": String(buffer.length),
+        "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${safeAsciiName}"; filename*=UTF-8''${encodedName}`,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=300",
+      },
+    })
+  }
   if (record.messageUid == null || !record.folderPath) {
     return NextResponse.json({ error: "This attachment is no longer available from the mail server" }, { status: 410 })
   }

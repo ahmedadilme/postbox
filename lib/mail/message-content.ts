@@ -1,10 +1,17 @@
 import { simpleParser } from "mailparser"
 import sanitizeHtml from "sanitize-html"
 
+export interface ListUnsubscribeInfo {
+  url?: string
+  mailto?: string
+  oneClick?: boolean
+}
+
 export interface ParsedMessageContent {
   text: string
   html: string | null
   attachments: { filename: string; mimeType: string; size: number }[]
+  listUnsubscribe?: ListUnsubscribeInfo | null
 }
 
 const TRANSPORT_HEADER = /^(?:Return-Path|Received|Delivered-To|Authentication-Results|DKIM-Signature):/im
@@ -54,9 +61,39 @@ export function sanitizeEmailHtml(html: string): string {
   })
 }
 
+function parseListUnsubscribe(
+  headerValue: unknown,
+  postHeaderValue: unknown,
+): ListUnsubscribeInfo | null {
+  if (!headerValue) return null
+  const raw = typeof headerValue === "string"
+    ? headerValue
+    : typeof headerValue === "object" && headerValue !== null && "text" in headerValue
+      ? String((headerValue as { text?: unknown }).text ?? "")
+      : String(headerValue)
+  if (!raw.trim()) return null
+
+  let url: string | undefined
+  let mailto: string | undefined
+  for (const match of raw.matchAll(/<([^>]+)>/g)) {
+    const candidate = match[1].trim()
+    if (!url && /^https?:\/\//i.test(candidate)) url = candidate
+    else if (!mailto && /^mailto:/i.test(candidate)) mailto = candidate
+  }
+  if (!url && !mailto) return null
+
+  const postRaw = typeof postHeaderValue === "string" ? postHeaderValue : String(postHeaderValue ?? "")
+  const oneClick = Boolean(url && /List-Unsubscribe\s*=\s*One-Click/i.test(postRaw))
+  return { url, mailto, oneClick }
+}
+
 export async function parseMessageContent(source: Buffer | string): Promise<ParsedMessageContent> {
   const parsed = await simpleParser(source)
   const html = typeof parsed.html === "string" ? sanitizeEmailHtml(parsed.html) : null
+  const listUnsubscribe = parseListUnsubscribe(
+    parsed.headers.get("list-unsubscribe"),
+    parsed.headers.get("list-unsubscribe-post"),
+  )
   return {
     text: parsed.text?.trim() || "",
     html: html?.trim() || null,
@@ -65,5 +102,6 @@ export async function parseMessageContent(source: Buffer | string): Promise<Pars
       mimeType: attachment.contentType || "application/octet-stream",
       size: attachment.size,
     })),
+    listUnsubscribe,
   }
 }
