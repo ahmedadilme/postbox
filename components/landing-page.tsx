@@ -1,7 +1,22 @@
 "use client"
 
 import Link from "next/link"
-import { Mail, ChevronRight, Star, Zap, Shield, Users, Layers, ArrowRight } from "lucide-react"
+import {
+  Mail,
+  ChevronRight,
+  Zap,
+  Shield,
+  Users,
+  Layers,
+  ArrowRight,
+  Search,
+  Sparkles,
+  Clock,
+  Command,
+  EyeOff,
+  Workflow,
+  BellRing,
+} from "lucide-react"
 
 export function LandingPage() {
   return (
@@ -27,19 +42,19 @@ export function LandingPage() {
       </header>
 
       {/* Hero */}
-      <section className="flex flex-col items-center justify-center px-6 py-24 text-center md:py-32">
+      <section className="flex flex-col items-center justify-center px-6 py-20 text-center md:py-28">
         <div className="mx-auto max-w-3xl">
           <div className="mb-4 inline-flex items-center gap-1.5 rounded-full border border-border bg-muted px-3 py-1 text-xs text-muted-foreground">
-            <Zap className="h-3 w-3" />
-            A unified mail dashboard for work and business
+            <Zap className="h-3 w-3 text-primary" />
+            Unified Inbox · Command Palette · BYOK AI
           </div>
           <h1 className="text-4xl font-bold tracking-tight text-foreground md:text-6xl">
             All your email accounts.
             <br />
-            <span className="text-primary">One dashboard. Every device.</span>
+            <span className="text-primary">One fast, private workspace.</span>
           </h1>
           <p className="mt-4 text-lg text-muted-foreground md:text-xl">
-            Connect your supported IMAP and SMTP accounts once. Read, send, and organize mail from one unified dashboard on any device, without setting up a separate mail client on every computer or phone.
+            Connect Gmail, Outlook, iCloud, Fastmail, or custom IMAP/SMTP servers once. Triage with conversation threading, Split Inbox tabs, schedule send, inbox rules, and your own AI key—without vendor lock-in.
           </p>
           <div className="mt-8 flex flex-col items-center gap-3 sm:flex-row sm:justify-center">
             <Link
@@ -48,55 +63,83 @@ export function LandingPage() {
             >
               Get started free <ArrowRight className="h-4 w-4" />
             </Link>
-            <span className="text-xs text-muted-foreground">No credit card required</span>
+            <span className="text-xs text-muted-foreground">No credit card required · Installable PWA</span>
           </div>
         </div>
       </section>
 
-      {/* Logo Strip */}
-      <section className="border-y border-border bg-muted/30 py-8">
-        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-center gap-8 px-6 text-sm text-muted-foreground">
-          <span className="font-medium">Works with</span>
-          <span>IMAP</span>
-          <span>SMTP</span>
-          <span>Custom mail servers</span>
+      {/* Provider Strip */}
+      <section className="border-y border-border bg-muted/30 py-7">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-x-8 gap-y-3 px-6 text-sm text-muted-foreground">
+          <span className="font-medium text-foreground">Works with</span>
+          <span>Gmail</span>
+          <span>Outlook / M365</span>
+          <span>iCloud</span>
+          <span>Fastmail</span>
+          <span>Yahoo</span>
+          <span>Custom IMAP &amp; SMTP</span>
         </div>
       </section>
 
       {/* Features */}
-      <section className="mx-auto grid max-w-6xl grid-cols-1 gap-8 px-6 py-24 md:grid-cols-3">
-        <FeatureCard
-          icon={<Layers className="h-5 w-5" />}
-          title="Unified Inbox"
-          desc="Connect up to two email accounts on the free plan and switch between them or view them together."
-        />
-        <FeatureCard
-          icon={<Zap className="h-5 w-5" />}
-          title="Keyboard shortcuts"
-          desc="Use keyboard shortcuts to move through messages and handle common inbox actions."
-        />
-        <FeatureCard
-          icon={<Star className="h-5 w-5" />}
-          title="Search your mail"
-          desc="Search messages across connected accounts by their available message details and content."
-        />
-        <FeatureCard
-          icon={<Shield className="h-5 w-5" />}
-          title="Credential protection"
-          desc="Mail is synced to the service so it can appear in your dashboard. Connected account credentials are encrypted at rest."
-        />
-        <FeatureCard
-          icon={<Users className="h-5 w-5" />}
-          title="One setup, access everywhere"
-          desc="Add each mail account once in Postbox, then access your unified inbox from the devices you use. No separate mail-client setup on every device."
-        />
-        <FeatureCard
-          icon={<Mail className="h-5 w-5" />}
-          title="Smart Organization"
-          desc="Use custom folders, smart folders, snooze, stars, and bulk actions to organize your messages."
-        />
+      <section className="mx-auto max-w-6xl px-6 py-20">
+        <div className="mb-12 text-center">
+          <h2 className="text-3xl font-bold tracking-tight text-foreground">Built for high-speed inbox zero</h2>
+          <p className="mt-3 text-muted-foreground">
+            Everything you need to read, search, automate, and reply across all your accounts.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+          <FeatureCard
+            icon={<Command className="h-5 w-5" />}
+            title="Command Palette & Shortcuts"
+            desc="Press Ctrl/Cmd+K to jump between folders, labels, and accounts or run actions instantly. Press ? anytime for the shortcut cheat sheet."
+          />
+          <FeatureCard
+            icon={<Layers className="h-5 w-5" />}
+            title="Threaded & Split Inbox"
+            desc="Automatic conversation threading with collapsible history, plus Primary, Newsletters, and Notifications tabs to keep focus."
+          />
+          <FeatureCard
+            icon={<Search className="h-5 w-5" />}
+            title="Full-Text Search & Filter Chips"
+            desc="PostgreSQL full-text indexing with one-click filter chips for from:, to:, has:attachment, is:unread, and date ranges."
+          />
+          <FeatureCard
+            icon={<EyeOff className="h-5 w-5" />}
+            title="Privacy-First Reader"
+            desc="Sandboxed iframe rendering, toggleable Dark Reader, tracker & remote-image blocking, inline PDF/image previews, and one-click unsubscribe."
+          />
+          <FeatureCard
+            icon={<Clock className="h-5 w-5" />}
+            title="Send Later, Templates & Follow-ups"
+            desc="Schedule emails for later, insert reusable {{first_name}} snippets, snooze threads, and set follow-up reminders if no one replies."
+          />
+          <FeatureCard
+            icon={<Workflow className="h-5 w-5" />}
+            title="Inbox Rules & Automations"
+            desc="Create rules to auto-star, mark read, archive, or label incoming mail automatically during IMAP sync."
+          />
+          <FeatureCard
+            icon={<Sparkles className="h-5 w-5" />}
+            title="AI Assistant via BYOK"
+            desc="Bring your own Gemini, OpenAI, or Anthropic key for thread summaries, quick replies, and compose assist. Keys are encrypted at rest."
+          />
+          <FeatureCard
+            icon={<BellRing className="h-5 w-5" />}
+            title="Real-Time Sync & Web Push"
+            desc="Domain auto-discovery, IMAP IDLE background sync, and self-hosted VAPID Web Push notifications on desktop and mobile."
+          />
+          <FeatureCard
+            icon={<Shield className="h-5 w-5" />}
+            title="Encrypted Credentials & Teams"
+            desc="Mail credentials and AI keys are AES-256-GCM encrypted at rest. Collaborate with shared drafts, comments, and assignments."
+          />
+        </div>
       </section>
 
+      {/* Plans */}
       <section className="border-y border-border bg-muted/20 px-6 py-20">
         <div className="mx-auto max-w-6xl">
           <div className="mb-10 text-center">
@@ -132,7 +175,7 @@ export function LandingPage() {
         <h2 className="text-3xl font-bold tracking-tight text-foreground">
           Bring your connected inboxes together
         </h2>
-        <p className="mt-3 text-muted-foreground">Create an account and connect your first email account.</p>
+        <p className="mt-3 text-muted-foreground">Create an account and connect your first email account in seconds.</p>
         <Link
           href="/sign-up"
           className="mt-6 inline-flex h-11 items-center justify-center gap-2 rounded-md bg-primary px-6 text-sm font-medium text-primary-foreground shadow hover:bg-primary/90"
