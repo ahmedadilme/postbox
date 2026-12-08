@@ -97,6 +97,33 @@ export async function testAccountConnection(input: AddAccountInput) {
   })
 }
 
+export async function testExistingAccountConnection(accountId: number, input: Partial<AddAccountInput>) {
+  const { user, team } = await getUserAndTeam()
+  const [acct] = await db
+    .select()
+    .from(mailAccount)
+    .where(and(eq(mailAccount.teamId, team.id), eq(mailAccount.userId, user.id), eq(mailAccount.id, accountId)))
+  if (!acct) return { ok: false, message: "Account not found" }
+
+  const protocol = input.incomingProtocol ?? acct.incomingProtocol
+  if (protocol !== "imap") {
+    return { ok: false, message: "POP3 accounts are not supported yet. Choose IMAP." }
+  }
+
+  return realTestConnection({
+    incomingHost: input.incomingHost ?? acct.incomingHost,
+    incomingPort: input.incomingPort ?? acct.incomingPort,
+    incomingSecure: input.incomingSecure ?? acct.incomingSecure,
+    incomingUsername: input.incomingUsername ?? acct.incomingUsername,
+    incomingPassword: input.incomingPassword ? input.incomingPassword : decrypt(acct.incomingPassword),
+    smtpHost: input.smtpHost ?? acct.smtpHost,
+    smtpPort: input.smtpPort ?? acct.smtpPort,
+    smtpSecure: input.smtpSecure ?? acct.smtpSecure,
+    smtpUsername: input.smtpUsername ?? acct.smtpUsername,
+    smtpPassword: input.smtpPassword ? input.smtpPassword : decrypt(acct.smtpPassword),
+  })
+}
+
 export async function addAccount(input: AddAccountInput) {
   const { user, team } = await getUserAndTeam()
   if (input.incomingProtocol !== "imap") {
@@ -146,7 +173,7 @@ export async function addAccount(input: AddAccountInput) {
 
 export async function updateAccount(accountId: number, input: Partial<AddAccountInput & { signature: string }>) {
   const { user, team } = await getUserAndTeam()
-  const updates: Record<string, string | number | boolean> = {}
+  const updates: Record<string, string | number | boolean | null> = {}
   if (input.displayName !== undefined) updates.displayName = input.displayName
   if (input.emailAddress !== undefined) updates.emailAddress = input.emailAddress
   if (input.incomingProtocol !== undefined) updates.incomingProtocol = input.incomingProtocol
@@ -154,19 +181,41 @@ export async function updateAccount(accountId: number, input: Partial<AddAccount
   if (input.incomingPort !== undefined) updates.incomingPort = input.incomingPort
   if (input.incomingSecure !== undefined) updates.incomingSecure = input.incomingSecure
   if (input.incomingUsername !== undefined) updates.incomingUsername = input.incomingUsername
-  if (input.incomingPassword !== undefined) updates.incomingPassword = encrypt(input.incomingPassword)
+  if (input.incomingPassword) updates.incomingPassword = encrypt(input.incomingPassword)
   if (input.smtpHost !== undefined) updates.smtpHost = input.smtpHost
   if (input.smtpPort !== undefined) updates.smtpPort = input.smtpPort
   if (input.smtpSecure !== undefined) updates.smtpSecure = input.smtpSecure
   if (input.smtpUsername !== undefined) updates.smtpUsername = input.smtpUsername
-  if (input.smtpPassword !== undefined) updates.smtpPassword = encrypt(input.smtpPassword)
+  if (input.smtpPassword) updates.smtpPassword = encrypt(input.smtpPassword)
   if (input.signature !== undefined) updates.signature = input.signature
 
-  await db
-    .update(mailAccount)
-    .set(updates)
-    .where(and(eq(mailAccount.teamId, team.id), eq(mailAccount.userId, user.id), eq(mailAccount.id, accountId)))
+  const connectionChanged = [
+    input.incomingProtocol,
+    input.incomingHost,
+    input.incomingPort,
+    input.incomingSecure,
+    input.incomingUsername,
+    input.incomingPassword,
+    input.smtpHost,
+    input.smtpPort,
+    input.smtpSecure,
+    input.smtpUsername,
+    input.smtpPassword,
+  ].some((v) => v !== undefined && v !== "")
+
+  if (connectionChanged) {
+    updates.syncStatus = "idle"
+    updates.syncError = null
+  }
+
+  if (Object.keys(updates).length > 0) {
+    await db
+      .update(mailAccount)
+      .set(updates)
+      .where(and(eq(mailAccount.teamId, team.id), eq(mailAccount.userId, user.id), eq(mailAccount.id, accountId)))
+  }
   revalidatePath("/")
+  revalidatePath("/settings")
 }
 
 export async function syncAccount(accountId: number) {

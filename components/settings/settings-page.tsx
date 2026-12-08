@@ -4,6 +4,8 @@ import { useEffect, useState } from "react"
 import useSWR from "swr"
 import { getMemberRoleInfo, getMembers, getTeamAuditLog, updateTeam, inviteMember, removeMember } from "@/app/actions/team"
 import { getAccounts } from "@/app/actions/accounts"
+import type { MailAccount } from "@/lib/mail/types"
+import { EditAccountDialog } from "@/components/mail/edit-account-dialog"
 import { getAiSettings, saveAiSettings, deleteAiSettings } from "@/app/actions/ai"
 import { AI_DEFAULT_MODELS, AI_PROVIDER_LABELS, type AiProvider } from "@/lib/ai/types"
 import { getMyPlanUpgradeRequest } from "@/app/actions/upgrade-requests"
@@ -34,7 +36,7 @@ export function SettingsPage() {
   }, [])
   const { data: roleInfo } = useSWR("role-info", () => getMemberRoleInfo())
   const { data: members = [], mutate: mutateMembers } = useSWR("members", () => getMembers())
-  const { data: accounts = [] } = useSWR("accounts", () => getAccounts())
+  const { data: accounts = [], mutate: mutateAccounts } = useSWR("accounts", () => getAccounts())
   const { data: auditLogs = [], isLoading: auditLogsLoading } = useSWR(roleInfo?.role === "admin" ? "team-audit-log" : null, () => getTeamAuditLog())
 
   const role = roleInfo?.role ?? "member"
@@ -88,7 +90,7 @@ export function SettingsPage() {
             <MembersTab role={role} members={members} team={team} mutateMembers={mutateMembers} />
           )}
           {tab === "billing" && <BillingTab role={role} team={team} plan={plan} />}
-          {tab === "accounts" && <AccountsTab accounts={accounts} />}
+          {tab === "accounts" && <AccountsTab accounts={accounts} onSaved={() => void mutateAccounts()} />}
           {tab === "ai" && <AiByokTab />}
           {tab === "audit" && role === "admin" && <AuditTab logs={auditLogs} loading={auditLogsLoading} />}
         </div>
@@ -360,7 +362,9 @@ function BillingTab({
   )
 }
 
-function AccountsTab({ accounts }: { accounts: { id: number; emailAddress: string; displayName: string }[] }) {
+function AccountsTab({ accounts, onSaved }: { accounts: MailAccount[]; onSaved: () => void }) {
+  const [editing, setEditing] = useState<MailAccount | null>(null)
+
   return (
     <div className="mx-auto max-w-lg">
       <h2 className="text-lg font-semibold text-foreground">Email Accounts</h2>
@@ -384,10 +388,19 @@ function AccountsTab({ accounts }: { accounts: { id: number; emailAddress: strin
                 <p className="text-sm font-medium text-foreground">{a.displayName}</p>
                 <p className="text-xs text-muted-foreground">{a.emailAddress}</p>
               </div>
+              <Button type="button" variant="outline" size="sm" onClick={() => setEditing(a)}>
+                Edit
+              </Button>
             </div>
           ))}
         </div>
       )}
+      <EditAccountDialog
+        account={editing}
+        open={editing !== null}
+        onOpenChange={(open) => { if (!open) setEditing(null) }}
+        onSaved={onSaved}
+      />
     </div>
   )
 }
