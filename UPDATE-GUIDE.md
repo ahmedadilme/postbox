@@ -76,6 +76,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0001_phase1_custom_folder_fts
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0002_phase3_push_subscriptions.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0003_phase4_concepts.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0004_phase5_byok_ai.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0005_swipe_billing.sql
 ```
 
 Do not rerun every migration on every update. Apply only migrations introduced by the release, and stop on the first SQL error. If an existing migration was changed instead of adding a new one, review the diff and the database state before applying anything.

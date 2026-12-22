@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, type DragEvent } from "react"
+import Link from "next/link"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -15,7 +16,7 @@ import { FOLDERS } from "@/lib/mail/types"
 import {
   Inbox, Send, FileText, Archive, Trash2, ShieldAlert, Plus, Mail, MoreVertical,
   Layers, PenSquare, RefreshCw, AlertCircle, Folder, FolderPlus,
-  Star, Paperclip, MailOpen, Clock, Tag, UserCheck,
+  Star, Paperclip, MailOpen, Clock, Tag, UserCheck, BookOpen,
 } from "lucide-react"
 
 const FOLDER_ICONS: Record<FolderType, typeof Inbox> = {
@@ -424,6 +425,16 @@ export function MailSidebar({
               </button>
             )}
           </div>
+      </div>
+
+      <div className="border-t border-sidebar-border p-3">
+        <Link
+          href="/guide"
+          className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent/60"
+        >
+          <BookOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <span>User guide</span>
+        </Link>
       </div>
     </aside>
   )

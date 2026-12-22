@@ -1,5 +1,5 @@
-const CACHE_NAME = "postbox-shell-v1"
-const SHELL_FILES = ["/offline.html", "/icon.svg", "/icon-192.png", "/icon-512.png"]
+const CACHE_NAME = "postbox-shell-v2"
+const SHELL_FILES = ["/offline.html", "/favicon-32x32.png"]
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -49,8 +49,8 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     self.registration.showNotification(data.title, {
       body: data.body,
-      icon: "/icon-192.png",
-      badge: "/icon-192.png",
+      icon: "/favicon-32x32.png",
+      badge: "/favicon-32x32.png",
       tag: data.tag || "postbox-mail",
       data: { url: data.url || "/app" },
     }),

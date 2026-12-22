@@ -361,3 +361,39 @@ export const aiSettings = pgTable("ai_settings", {
   createdAt: timestamp("createdAt").notNull().defaultNow(),
   updatedAt: timestamp("updatedAt").notNull().defaultNow(),
 })
+
+export const swipeConfig = pgTable("swipe_config", {
+  id: serial("id").primaryKey(),
+  environment: text("environment").notNull().default("production"), // "production" | "development"
+  baseUrl: text("baseUrl"),
+  clientId: text("clientId").notNull(),
+  encryptedClientSecret: text("encryptedClientSecret").notNull(),
+  secretHint: text("secretHint").notNull(),
+  encryptedWebhookSecret: text("encryptedWebhookSecret"),
+  webhookSecretHint: text("webhookSecretHint"),
+  currency: text("currency").notNull().default("USD"), // "USD" | "MVR"
+  mvrPerUsd: text("mvrPerUsd").notNull().default("15.42"),
+  enabled: boolean("enabled").notNull().default(true),
+  updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+})
+
+export const swipeCheckout = pgTable("swipe_checkout", {
+  id: serial("id").primaryKey(),
+  teamId: uuid("teamId")
+    .notNull()
+    .references(() => team.id, { onDelete: "cascade" }),
+  userId: text("userId")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  planId: text("planId").notNull(), // "pro" | "team"
+  seatCount: integer("seatCount").notNull().default(1),
+  amount: text("amount").notNull(),
+  currency: text("currency").notNull(),
+  swipePaymentId: text("swipePaymentId").notNull().unique(),
+  swipeReference: text("swipeReference"),
+  paymentUrl: text("paymentUrl"),
+  status: text("status").notNull().default("PENDING"), // "PENDING" | "COMPLETED" | "EXPIRED" | "CANCELLED"
+  webhookEventId: text("webhookEventId"),
+  completedAt: timestamp("completedAt"),
+  createdAt: timestamp("createdAt").notNull().defaultNow(),
+})

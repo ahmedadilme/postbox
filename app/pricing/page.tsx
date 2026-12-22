@@ -1,8 +1,17 @@
+import type { Metadata } from "next"
 import Link from "next/link"
 import { headers } from "next/headers"
 import { auth } from "@/lib/auth"
+import { getCurrentTeam } from "@/lib/team"
 import { PLANS } from "@/lib/billing/plans"
+import { getPublicSwipeAvailability } from "@/app/actions/swipe"
 import { PlanRequestButton } from "@/components/pricing/plan-request-button"
+
+export const metadata: Metadata = {
+  title: "Pricing",
+  description:
+    "Start free with 2 email accounts, or upgrade to Pro ($4/mo) or Team ($6/member/mo) with instant Swipe checkout.",
+}
 
 const PLAN_DETAILS = [
   {
@@ -14,26 +23,40 @@ const PLAN_DETAILS = [
   {
     id: "pro",
     description: "More room and history for a growing business owner.",
-    features: ["1 team member", "Unlimited email accounts and history", "Unlimited custom folders", "Advanced search, labels, snooze, and signatures"],
+    features: [
+      "1 team member",
+      "Unlimited email accounts and history",
+      "Unlimited custom folders",
+      "Advanced search, labels, snooze, signatures, and BYOK AI",
+    ],
   },
   {
     id: "team",
     description: "Shared mail and collaboration for small teams.",
-    features: ["Unlimited members, accounts, and history", "Shared drafts and internal comments", "Assignments and team activity history"],
+    features: [
+      "Unlimited members, accounts, and history",
+      "Shared drafts and internal comments",
+      "Assignments and team activity history",
+    ],
   },
 ] as const
 
 export default async function PricingPage() {
   const session = await auth.api.getSession({ headers: await headers() })
   const signedIn = Boolean(session?.user)
+  const currentTeam = session?.user ? await getCurrentTeam(session.user.id) : null
+  const swipe = await getPublicSwipeAvailability()
 
   return (
     <div className="min-h-svh bg-background">
       <header className="flex h-14 items-center justify-between border-b border-border px-6">
         <Link href="/" className="flex items-center gap-2 text-sm font-semibold text-foreground">Postbox</Link>
-        <Link href={signedIn ? "/settings" : "/sign-in"} className="text-sm text-muted-foreground hover:text-foreground">
-          {signedIn ? "Account settings" : "Sign in"}
-        </Link>
+        <div className="flex items-center gap-4">
+          <Link href="/guide" className="text-sm text-muted-foreground hover:text-foreground">User guide</Link>
+          <Link href={signedIn ? "/settings" : "/sign-in"} className="text-sm text-muted-foreground hover:text-foreground">
+            {signedIn ? "Account settings" : "Sign in"}
+          </Link>
+        </div>
       </header>
 
       <section className="mx-auto max-w-6xl px-6 py-16">
@@ -68,7 +91,12 @@ export default async function PricingPage() {
                     {signedIn ? "Go to Postbox" : "Start free"}
                   </Link>
                 ) : (
-                  <PlanRequestButton planId={plan.id} signedIn={signedIn} />
+                  <PlanRequestButton
+                    planId={plan.id}
+                    signedIn={signedIn}
+                    swipeEnabled={swipe.enabled}
+                    currentPlan={currentTeam?.plan}
+                  />
                 )}
               </article>
             )
@@ -76,10 +104,12 @@ export default async function PricingPage() {
         </div>
 
         <p className="mx-auto mt-8 max-w-3xl text-center text-sm text-muted-foreground">
-          During early access, paid plans are activated by request. Postbox does not collect payment yet, and submitting a request does not charge you.
+          {swipe.enabled
+            ? `Self-upgrade instantly using Swipe (${swipe.currency}). Your workspace plan updates automatically once payment completes.`
+            : "Paid plans are activated by request during early access. Submitting a request does not charge you."}
         </p>
         <p className="mt-12 text-center text-sm text-muted-foreground">
-          Connected mail is synced to the service. Account credentials are encrypted at rest.{' '}
+          Connected mail is synced to the service. Account credentials and BYOK AI keys are encrypted at rest.{' '}
           <Link href={signedIn ? "/settings" : "/sign-up"} className="text-primary hover:underline">Get started</Link>
         </p>
       </section>

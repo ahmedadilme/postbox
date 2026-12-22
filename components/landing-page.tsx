@@ -30,6 +30,7 @@ export function LandingPage() {
           <span className="text-base font-semibold tracking-tight text-foreground">Postbox</span>
         </div>
         <nav className="flex items-center gap-4">
+          <Link href="/guide" className="text-sm text-muted-foreground hover:text-foreground">User guide</Link>
           <Link href="/pricing" className="text-sm text-muted-foreground hover:text-foreground">Pricing</Link>
           <Link href="/sign-in" className="text-sm text-muted-foreground hover:text-foreground">Sign in</Link>
           <Link
@@ -150,22 +151,22 @@ export function LandingPage() {
             <div className="rounded-xl border border-border bg-card p-5">
               <p className="text-sm font-medium text-muted-foreground">Free</p>
               <p className="mt-2 text-3xl font-bold text-foreground">$0 <span className="text-sm font-normal text-muted-foreground">forever</span></p>
-              <p className="mt-2 text-sm text-muted-foreground">Two accounts, five folders, and seven days of mail history.</p>
+              <p className="mt-2 text-sm text-muted-foreground">2 email accounts, 5 custom folders, and 7-day message history.</p>
             </div>
             <div className="rounded-xl border border-border bg-card p-5">
               <p className="text-sm font-medium text-muted-foreground">Pro</p>
               <p className="mt-2 text-3xl font-bold text-foreground">$4 <span className="text-sm font-normal text-muted-foreground">/ month</span></p>
-              <p className="mt-2 text-sm text-muted-foreground">More accounts, full history, and advanced organization for one user.</p>
+              <p className="mt-2 text-sm text-muted-foreground">1 member, unlimited accounts &amp; history, custom folders, labels, snooze, signatures, and BYOK AI.</p>
             </div>
             <div className="rounded-xl border border-primary bg-primary/5 p-5">
               <p className="text-sm font-medium text-muted-foreground">Team</p>
               <p className="mt-2 text-3xl font-bold text-foreground">$6 <span className="text-sm font-normal text-muted-foreground">/ member / month</span></p>
-              <p className="mt-2 text-sm text-muted-foreground">Shared drafts, comments, assignments, and collaboration for small teams.</p>
+              <p className="mt-2 text-sm text-muted-foreground">Unlimited members &amp; accounts, shared drafts, internal comments, assignments, and activity history.</p>
             </div>
           </div>
           <div className="mt-7 text-center">
-            <Link href="/pricing" className="text-sm font-medium text-primary hover:underline">See plans and request an upgrade</Link>
-            <p className="mt-2 text-xs text-muted-foreground">Paid plans are activated by request during early access. No charge is taken online.</p>
+            <Link href="/pricing" className="text-sm font-medium text-primary hover:underline">See plans and upgrade</Link>
+            <p className="mt-2 text-xs text-muted-foreground">Start free or upgrade anytime from Pricing with Swipe checkout or an upgrade request.</p>
           </div>
         </div>
       </section>
@@ -192,6 +193,7 @@ export function LandingPage() {
             <span>Postbox</span>
           </div>
           <div className="flex items-center gap-6 text-sm text-muted-foreground">
+            <Link href="/guide" className="hover:text-foreground">User guide</Link>
             <Link href="/pricing" className="hover:text-foreground">Pricing</Link>
             <Link href="/sign-in" className="hover:text-foreground">Sign in</Link>
             <Link href="/sign-up" className="hover:text-foreground">Sign up</Link>
