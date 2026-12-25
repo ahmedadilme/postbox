@@ -4,24 +4,23 @@ import { db } from "@/lib/db"
 import { swipeConfig, swipeCheckout, team, teamMember } from "@/lib/db/schema"
 import { count, desc, eq } from "drizzle-orm"
 import { revalidatePath } from "next/cache"
+import { headers } from "next/headers"
 import { requireAdmin, logAdminAction } from "@/lib/admin"
 import { getUserAndTeam } from "@/lib/team"
 import { encrypt, decrypt } from "@/lib/encryption"
 import { getPlan } from "@/lib/billing/plans"
 import {
-  createSwipePaymentLink,
-  getSwipeAccessToken,
-  getSwipePaymentStatus,
+  createCheckoutHubSession,
+  getCheckoutHubSession,
+  getCheckoutHubUrl,
+  testCheckoutHubApiKey,
   type SwipeCurrency,
-  type SwipeEnvironment,
 } from "@/lib/billing/swipe"
 
 export interface AdminSwipeConfigSummary {
   configured: boolean
-  environment: SwipeEnvironment
-  baseUrl: string
-  clientId: string
-  secretHint: string | null
+  hubUrl: string
+  apiKeyHint: string | null
   webhookSecretHint: string | null
   currency: SwipeCurrency
   mvrPerUsd: string
@@ -36,6 +35,8 @@ export interface SwipeCheckoutRecord {
   seatCount: number
   amount: string
   currency: string
+  sessionId: string | null
+  externalOrderId: string | null
   swipePaymentId: string
   swipeReference: string | null
   status: string
@@ -48,6 +49,20 @@ async function getRawSwipeConfig() {
   return row ?? null
 }
 
+async function getOriginUrl(): Promise<string> {
+  const envUrl = process.env.BETTER_AUTH_URL?.trim().replace(/\/+$/, "")
+  if (envUrl) return envUrl
+  try {
+    const h = await headers()
+    const host = h.get("x-forwarded-host") ?? h.get("host")
+    const proto = h.get("x-forwarded-proto") ?? "https"
+    if (host) return `${proto}://${host}`
+  } catch {
+    // ignore outside request context
+  }
+  return "http://localhost:3000"
+}
+
 export async function adminGetSwipeOverview(): Promise<{
   config: AdminSwipeConfigSummary
   checkouts: SwipeCheckoutRecord[]
@@ -57,24 +72,20 @@ export async function adminGetSwipeOverview(): Promise<{
 
   const config: AdminSwipeConfigSummary = row
     ? {
-        configured: true,
-        environment: row.environment === "development" ? "development" : "production",
-        baseUrl: row.baseUrl ?? "",
-        clientId: row.clientId,
-        secretHint: row.secretHint,
-        webhookSecretHint: row.webhookSecretHint,
-        currency: row.currency === "MVR" ? "MVR" : "USD",
+        configured: Boolean(row.encryptedApiKey),
+        hubUrl: getCheckoutHubUrl(row.hubUrl),
+        apiKeyHint: row.apiKeyHint ?? null,
+        webhookSecretHint: row.webhookSecretHint ?? null,
+        currency: row.currency === "USD" ? "USD" : "MVR",
         mvrPerUsd: row.mvrPerUsd,
         enabled: row.enabled,
       }
     : {
         configured: false,
-        environment: "production",
-        baseUrl: "",
-        clientId: "",
-        secretHint: null,
+        hubUrl: "https://checkout.boliflow.com",
+        apiKeyHint: null,
         webhookSecretHint: null,
-        currency: "USD",
+        currency: "MVR",
         mvrPerUsd: "15.42",
         enabled: true,
       }
@@ -88,6 +99,8 @@ export async function adminGetSwipeOverview(): Promise<{
       seatCount: swipeCheckout.seatCount,
       amount: swipeCheckout.amount,
       currency: swipeCheckout.currency,
+      sessionId: swipeCheckout.sessionId,
+      externalOrderId: swipeCheckout.externalOrderId,
       swipePaymentId: swipeCheckout.swipePaymentId,
       swipeReference: swipeCheckout.swipeReference,
       status: swipeCheckout.status,
@@ -110,10 +123,8 @@ export async function adminGetSwipeOverview(): Promise<{
 }
 
 export async function adminSaveSwipeConfig(input: {
-  environment: SwipeEnvironment
-  baseUrl?: string
-  clientId: string
-  clientSecret?: string
+  hubUrl?: string
+  apiKey?: string
   webhookSecret?: string
   currency: SwipeCurrency
   mvrPerUsd: string
@@ -122,16 +133,13 @@ export async function adminSaveSwipeConfig(input: {
   const admin = await requireAdmin()
   const existing = await getRawSwipeConfig()
 
-  const clientId = input.clientId.trim()
-  if (!clientId) throw new Error("Client ID is required")
-
-  const newSecret = input.clientSecret?.trim()
-  if (!newSecret && !existing) {
-    throw new Error("Client Secret is required")
+  const newApiKey = input.apiKey?.trim()
+  if (!newApiKey && !existing?.encryptedApiKey) {
+    throw new Error("Boliflow Checkout API Key (bf_live_...) is required")
   }
 
-  const encryptedClientSecret = newSecret ? encrypt(newSecret) : existing!.encryptedClientSecret
-  const secretHint = newSecret ? `••••${newSecret.slice(-4)}` : existing!.secretHint
+  const encryptedApiKey = newApiKey ? encrypt(newApiKey) : existing!.encryptedApiKey
+  const apiKeyHint = newApiKey ? `••••${newApiKey.slice(-4)}` : existing!.apiKeyHint
 
   const newWebhookSecret = input.webhookSecret?.trim()
   const encryptedWebhookSecret = newWebhookSecret
@@ -141,19 +149,17 @@ export async function adminSaveSwipeConfig(input: {
     ? `••••${newWebhookSecret.slice(-4)}`
     : existing?.webhookSecretHint ?? null
 
+  const hubUrl = getCheckoutHubUrl(input.hubUrl)
   const rateNum = Number.parseFloat(input.mvrPerUsd)
   const mvrPerUsd = Number.isFinite(rateNum) && rateNum > 0 ? rateNum.toFixed(2) : "15.42"
-  const baseUrl = input.baseUrl?.trim() || null
 
   if (existing) {
     await db
       .update(swipeConfig)
       .set({
-        environment: input.environment,
-        baseUrl,
-        clientId,
-        encryptedClientSecret,
-        secretHint,
+        hubUrl,
+        encryptedApiKey,
+        apiKeyHint,
         encryptedWebhookSecret,
         webhookSecretHint,
         currency: input.currency,
@@ -164,11 +170,9 @@ export async function adminSaveSwipeConfig(input: {
       .where(eq(swipeConfig.id, existing.id))
   } else {
     await db.insert(swipeConfig).values({
-      environment: input.environment,
-      baseUrl,
-      clientId,
-      encryptedClientSecret,
-      secretHint,
+      hubUrl,
+      encryptedApiKey,
+      apiKeyHint,
       encryptedWebhookSecret,
       webhookSecretHint,
       currency: input.currency,
@@ -177,8 +181,7 @@ export async function adminSaveSwipeConfig(input: {
     })
   }
 
-  await logAdminAction(admin.id, "swipe_config_updated", "swipe_config", clientId, {
-    environment: input.environment,
+  await logAdminAction(admin.id, "swipe_config_updated", "swipe_config", hubUrl, {
     currency: input.currency,
     enabled: input.enabled,
   })
@@ -188,10 +191,8 @@ export async function adminSaveSwipeConfig(input: {
 
   return {
     configured: true,
-    environment: input.environment,
-    baseUrl: baseUrl ?? "",
-    clientId,
-    secretHint,
+    hubUrl,
+    apiKeyHint: apiKeyHint ?? null,
     webhookSecretHint,
     currency: input.currency,
     mvrPerUsd,
@@ -202,29 +203,24 @@ export async function adminSaveSwipeConfig(input: {
 export async function adminTestSwipeConnection(): Promise<{ ok: boolean; message: string }> {
   await requireAdmin()
   const row = await getRawSwipeConfig()
-  if (!row) return { ok: false, message: "Save your Swipe Client ID and Secret first." }
-
-  try {
-    await getSwipeAccessToken({
-      environment: row.environment === "development" ? "development" : "production",
-      baseUrl: row.baseUrl,
-      clientId: row.clientId,
-      clientSecret: decrypt(row.encryptedClientSecret),
-    })
-    return { ok: true, message: "Successfully authenticated with Swipe OAuth2." }
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : "Swipe authentication failed." }
+  if (!row?.encryptedApiKey) {
+    return { ok: false, message: "Save your Boliflow Checkout API Key first." }
   }
+  return testCheckoutHubApiKey({
+    hubUrl: row.hubUrl,
+    apiKey: decrypt(row.encryptedApiKey),
+  })
 }
 
 export async function getPublicSwipeAvailability(): Promise<{ enabled: boolean; currency: SwipeCurrency }> {
   const row = await getRawSwipeConfig()
-  if (!row || !row.enabled) return { enabled: false, currency: "USD" }
-  return { enabled: true, currency: row.currency === "MVR" ? "MVR" : "USD" }
+  if (!row || !row.enabled || !row.encryptedApiKey) return { enabled: false, currency: "MVR" }
+  return { enabled: true, currency: row.currency === "USD" ? "USD" : "MVR" }
 }
 
 export async function createSwipeUpgradeCheckout(planId: string): Promise<{
   checkoutId: number
+  sessionId: string
   paymentUrl: string
   swipePaymentId: string
   reference: string | null
@@ -237,8 +233,8 @@ export async function createSwipeUpgradeCheckout(planId: string): Promise<{
 
   const { user, team: currentTeam } = await getUserAndTeam()
   const row = await getRawSwipeConfig()
-  if (!row || !row.enabled) {
-    throw new Error("Swipe payments are not enabled yet.")
+  if (!row || !row.enabled || !row.encryptedApiKey) {
+    throw new Error("Swipe Checkout is not configured yet.")
   }
 
   const plan = getPlan(planId)
@@ -252,27 +248,30 @@ export async function createSwipeUpgradeCheckout(planId: string): Promise<{
   }
 
   const usdAmount = (plan.price / 100) * seatCount
-  const currency: SwipeCurrency = row.currency === "MVR" ? "MVR" : "USD"
+  const currency: SwipeCurrency = row.currency === "USD" ? "USD" : "MVR"
   const rate = Number.parseFloat(row.mvrPerUsd) || 15.42
   const amount = currency === "MVR" ? Number((usdAmount * rate).toFixed(2)) : Number(usdAmount.toFixed(2))
 
-  const payment = await createSwipePaymentLink(
-    {
-      environment: row.environment === "development" ? "development" : "production",
-      baseUrl: row.baseUrl,
-      clientId: row.clientId,
-      clientSecret: decrypt(row.encryptedClientSecret),
-    },
+  const origin = await getOriginUrl()
+  const externalOrderId = `postbox_${currentTeam.id.slice(0, 8)}_${Date.now()}`
+
+  const session = await createCheckoutHubSession(
+    { hubUrl: row.hubUrl, apiKey: decrypt(row.encryptedApiKey) },
     {
       amount,
       currency,
-      description: `Postbox ${plan.name} plan (${seatCount} ${seatCount === 1 ? "seat" : "seats"})`,
+      description: `Postbox ${plan.name} Plan (${seatCount} ${seatCount === 1 ? "seat" : "seats"})`,
+      externalOrderId,
+      returnUrl: `${origin}/pricing`,
+      cancelUrl: `${origin}/pricing?cancelled=1`,
+      metadata: {
+        team_id: currentTeam.id,
+        user_id: user.id,
+        plan: planId,
+        seats: seatCount,
+      },
     }
   )
-
-  if (!payment.payment_url) {
-    throw new Error("Swipe did not return a payment_url for this checkout.")
-  }
 
   const [created] = await db
     .insert(swipeCheckout)
@@ -283,18 +282,21 @@ export async function createSwipeUpgradeCheckout(planId: string): Promise<{
       seatCount,
       amount: amount.toFixed(2),
       currency,
-      swipePaymentId: payment.id,
-      swipeReference: payment.reference ?? null,
-      paymentUrl: payment.payment_url,
-      status: payment.status || "PENDING",
+      sessionId: session.session_id,
+      externalOrderId,
+      swipePaymentId: session.swipe_payment_id || session.session_id,
+      swipeReference: session.reference ?? session.short_code ?? null,
+      paymentUrl: session.checkout_url,
+      status: session.status || "PENDING",
     })
     .returning()
 
   return {
     checkoutId: created.id,
-    paymentUrl: payment.payment_url,
-    swipePaymentId: payment.id,
-    reference: payment.reference ?? null,
+    sessionId: session.session_id,
+    paymentUrl: session.checkout_url,
+    swipePaymentId: session.swipe_payment_id || session.session_id,
+    reference: session.reference ?? session.short_code ?? null,
     amount: amount.toFixed(2),
     currency,
   }
@@ -334,36 +336,19 @@ export async function completeSwipeCheckoutInternal(params: {
   return checkout
 }
 
-export async function syncSwipeCheckoutStatus(checkoutId: number): Promise<{
-  status: string
-  planId: string
-}> {
-  const { team: currentTeam } = await getUserAndTeam()
-  const [checkout] = await db
-    .select()
-    .from(swipeCheckout)
-    .where(eq(swipeCheckout.id, checkoutId))
-    .limit(1)
-
-  if (!checkout || checkout.teamId !== currentTeam.id) {
-    throw new Error("Checkout not found")
-  }
-
+async function syncCheckoutRecord(checkout: typeof swipeCheckout.$inferSelect) {
   if (checkout.status === "COMPLETED") {
     return { status: "COMPLETED", planId: checkout.planId }
   }
 
   const row = await getRawSwipeConfig()
-  if (!row) throw new Error("Swipe is not configured")
+  if (!row?.encryptedApiKey) throw new Error("Swipe Checkout is not configured")
 
-  const remote = await getSwipePaymentStatus(
-    {
-      environment: row.environment === "development" ? "development" : "production",
-      baseUrl: row.baseUrl,
-      clientId: row.clientId,
-      clientSecret: decrypt(row.encryptedClientSecret),
-    },
-    checkout.swipePaymentId
+  const targetSessionId = checkout.sessionId || checkout.swipePaymentId
+  const remote = await getCheckoutHubSession(
+    { hubUrl: row.hubUrl, apiKey: decrypt(row.encryptedApiKey) },
+    targetSessionId,
+    true
   )
 
   if (remote.status === "COMPLETED") {
@@ -379,4 +364,40 @@ export async function syncSwipeCheckoutStatus(checkoutId: number): Promise<{
   }
 
   return { status: remote.status, planId: checkout.planId }
+}
+
+export async function syncSwipeCheckoutStatus(checkoutId: number): Promise<{
+  status: string
+  planId: string
+}> {
+  const { team: currentTeam } = await getUserAndTeam()
+  const [checkout] = await db
+    .select()
+    .from(swipeCheckout)
+    .where(eq(swipeCheckout.id, checkoutId))
+    .limit(1)
+
+  if (!checkout || checkout.teamId !== currentTeam.id) {
+    throw new Error("Checkout session not found")
+  }
+
+  return syncCheckoutRecord(checkout)
+}
+
+export async function syncSwipeCheckoutBySessionId(sessionId: string): Promise<{
+  status: string
+  planId: string
+} | null> {
+  const { team: currentTeam } = await getUserAndTeam()
+  const [checkout] = await db
+    .select()
+    .from(swipeCheckout)
+    .where(eq(swipeCheckout.sessionId, sessionId))
+    .limit(1)
+
+  if (!checkout || checkout.teamId !== currentTeam.id) {
+    return null
+  }
+
+  return syncCheckoutRecord(checkout)
 }

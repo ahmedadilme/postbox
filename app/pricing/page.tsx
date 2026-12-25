@@ -4,7 +4,7 @@ import { headers } from "next/headers"
 import { auth } from "@/lib/auth"
 import { getCurrentTeam } from "@/lib/team"
 import { PLANS } from "@/lib/billing/plans"
-import { getPublicSwipeAvailability } from "@/app/actions/swipe"
+import { getPublicSwipeAvailability, syncSwipeCheckoutBySessionId } from "@/app/actions/swipe"
 import { PlanRequestButton } from "@/components/pricing/plan-request-button"
 
 export const metadata: Metadata = {
@@ -41,9 +41,40 @@ const PLAN_DETAILS = [
   },
 ] as const
 
-export default async function PricingPage() {
+export default async function PricingPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ session_id?: string; cancelled?: string }>
+}) {
+  const params = (await searchParams) ?? {}
   const session = await auth.api.getSession({ headers: await headers() })
   const signedIn = Boolean(session?.user)
+
+  let checkoutBanner: { tone: "success" | "info"; text: string } | null = null
+  if (signedIn && params.session_id) {
+    try {
+      const verified = await syncSwipeCheckoutBySessionId(params.session_id)
+      if (verified?.status === "COMPLETED") {
+        checkoutBanner = {
+          tone: "success",
+          text: `Payment verified! Your workspace is now on the ${verified.planId.toUpperCase()} plan.`,
+        }
+      } else if (verified) {
+        checkoutBanner = {
+          tone: "info",
+          text: `Checkout status is currently ${verified.status}. If you just paid, refresh in a few seconds.`,
+        }
+      }
+    } catch {
+      // ignore invalid or stale session lookup
+    }
+  } else if (params.cancelled === "1") {
+    checkoutBanner = {
+      tone: "info",
+      text: "Checkout was cancelled. You can restart anytime below.",
+    }
+  }
+
   const currentTeam = session?.user ? await getCurrentTeam(session.user.id) : null
   const swipe = await getPublicSwipeAvailability()
 
@@ -60,6 +91,18 @@ export default async function PricingPage() {
       </header>
 
       <section className="mx-auto max-w-6xl px-6 py-16">
+        {checkoutBanner && (
+          <div
+            className={`mx-auto mb-8 max-w-2xl rounded-xl border px-4 py-3 text-center text-sm ${
+              checkoutBanner.tone === "success"
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                : "border-border bg-muted/50 text-foreground"
+            }`}
+          >
+            {checkoutBanner.text}
+          </div>
+        )}
+
         <div className="mb-12 text-center">
           <h1 className="text-4xl font-bold tracking-tight text-foreground">Simple pricing for small teams</h1>
           <p className="mt-3 text-lg text-muted-foreground">Start free. Add affordable capacity as your business grows.</p>
@@ -105,7 +148,7 @@ export default async function PricingPage() {
 
         <p className="mx-auto mt-8 max-w-3xl text-center text-sm text-muted-foreground">
           {swipe.enabled
-            ? `Self-upgrade instantly using Swipe (${swipe.currency}). Your workspace plan updates automatically once payment completes.`
+            ? `Self-upgrade instantly using Swipe (${swipe.currency}) via Boliflow Checkout. Your workspace plan updates automatically once payment completes.`
             : "Paid plans are activated by request during early access. Submitting a request does not charge you."}
         </p>
         <p className="mt-12 text-center text-sm text-muted-foreground">

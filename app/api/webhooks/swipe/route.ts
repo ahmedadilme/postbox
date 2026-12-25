@@ -6,9 +6,13 @@ import { decrypt } from "@/lib/encryption"
 import { verifySwipeWebhookSignature } from "@/lib/billing/swipe"
 import { completeSwipeCheckoutInternal } from "@/app/actions/swipe"
 
-interface SwipeWebhookPayload {
+interface CheckoutHubWebhookPayload {
   eventType?: string
   data?: {
+    session_id?: string
+    swipe_payment_id?: string
+    swipe_reference?: string
+    external_order_id?: string
     transaction_id?: string
     transaction_code?: string
     status?: string
@@ -22,7 +26,7 @@ export async function POST(req: NextRequest) {
   const [configRow] = await db.select().from(swipeConfig).limit(1)
 
   if (!configRow) {
-    return NextResponse.json({ error: "Swipe is not configured" }, { status: 400 })
+    return NextResponse.json({ error: "Swipe Checkout is not configured" }, { status: 400 })
   }
 
   const webhookId = req.headers.get("webhook-id")
@@ -42,39 +46,46 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  let payload: SwipeWebhookPayload
+  let payload: CheckoutHubWebhookPayload
   try {
-    payload = JSON.parse(rawBody) as SwipeWebhookPayload
+    payload = JSON.parse(rawBody) as CheckoutHubWebhookPayload
   } catch {
     return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 })
   }
 
-  const txId = payload.data?.transaction_id?.trim()
-  const txCode = payload.data?.transaction_code?.trim()
-  const status = payload.data?.status?.toUpperCase()
-
-  if (!txId && !txCode) {
+  const d = payload.data
+  if (!d) {
     return NextResponse.json({ ok: true, ignored: true })
   }
 
-  const matchCondition =
-    txId && txCode
-      ? or(eq(swipeCheckout.swipePaymentId, txId), eq(swipeCheckout.swipeReference, txCode))
-      : txId
-      ? eq(swipeCheckout.swipePaymentId, txId)
-      : eq(swipeCheckout.swipeReference, txCode!)
+  const sessionId = d.session_id?.trim()
+  const paymentId = (d.swipe_payment_id ?? d.transaction_id)?.trim()
+  const ref = (d.swipe_reference ?? d.transaction_code)?.trim()
+  const extOrderId = d.external_order_id?.trim()
+  const status = d.status?.toUpperCase()
+
+  const predicates = [
+    sessionId ? eq(swipeCheckout.sessionId, sessionId) : null,
+    paymentId ? eq(swipeCheckout.swipePaymentId, paymentId) : null,
+    ref ? eq(swipeCheckout.swipeReference, ref) : null,
+    extOrderId ? eq(swipeCheckout.externalOrderId, extOrderId) : null,
+  ].filter((p): p is NonNullable<typeof p> => p !== null)
+
+  if (predicates.length === 0) {
+    return NextResponse.json({ ok: true, ignored: true })
+  }
 
   const [checkout] = await db
     .select()
     .from(swipeCheckout)
-    .where(matchCondition)
+    .where(predicates.length === 1 ? predicates[0] : or(...predicates))
     .limit(1)
 
   if (!checkout) {
     return NextResponse.json({ ok: true, unmatched: true })
   }
 
-  if (status === "COMPLETED") {
+  if (status === "COMPLETED" || payload.eventType === "checkout.session.completed") {
     await completeSwipeCheckoutInternal({ checkoutId: checkout.id, webhookEventId: webhookId })
   } else if (status === "EXPIRED" || status === "CANCELLED") {
     await db

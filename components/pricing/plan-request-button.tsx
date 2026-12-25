@@ -66,11 +66,9 @@ export function PlanRequestButton({
         amount: res.amount,
         currency: res.currency,
       })
-      window.open(res.paymentUrl, "_blank", "noopener,noreferrer")
-      toast.success("Swipe checkout opened. Complete payment, then click Check payment status.")
+      window.location.href = res.paymentUrl
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not start Swipe checkout")
-    } finally {
       setLoading(false)
     }
   }

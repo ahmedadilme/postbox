@@ -366,12 +366,15 @@ export const swipeConfig = pgTable("swipe_config", {
   id: serial("id").primaryKey(),
   environment: text("environment").notNull().default("production"), // "production" | "development"
   baseUrl: text("baseUrl"),
-  clientId: text("clientId").notNull(),
-  encryptedClientSecret: text("encryptedClientSecret").notNull(),
-  secretHint: text("secretHint").notNull(),
+  hubUrl: text("hubUrl").notNull().default("https://checkout.boliflow.com"),
+  encryptedApiKey: text("encryptedApiKey"),
+  apiKeyHint: text("apiKeyHint"),
+  clientId: text("clientId"),
+  encryptedClientSecret: text("encryptedClientSecret"),
+  secretHint: text("secretHint"),
   encryptedWebhookSecret: text("encryptedWebhookSecret"),
   webhookSecretHint: text("webhookSecretHint"),
-  currency: text("currency").notNull().default("USD"), // "USD" | "MVR"
+  currency: text("currency").notNull().default("MVR"), // "USD" | "MVR"
   mvrPerUsd: text("mvrPerUsd").notNull().default("15.42"),
   enabled: boolean("enabled").notNull().default(true),
   updatedAt: timestamp("updatedAt").notNull().defaultNow(),
@@ -389,6 +392,8 @@ export const swipeCheckout = pgTable("swipe_checkout", {
   seatCount: integer("seatCount").notNull().default(1),
   amount: text("amount").notNull(),
   currency: text("currency").notNull(),
+  sessionId: text("sessionId"),
+  externalOrderId: text("externalOrderId"),
   swipePaymentId: text("swipePaymentId").notNull().unique(),
   swipeReference: text("swipeReference"),
   paymentUrl: text("paymentUrl"),
